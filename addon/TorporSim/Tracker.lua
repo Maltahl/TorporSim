@@ -1,0 +1,1369 @@
+-- TorporSim: dungeon/raid tracker. Entering an instance opens a small movable window: the bosses (ns.Instances, Data.lua, plus
+-- the plan's drops for that zone) with their drops that are upgrades for you or on the plan's wanted list, killed bosses checked
+-- off with their kill time, a run timer, and a loot feed that highlights upgrades. UX inspired by OneForAll by Smoergi.
+-- Lean: outside instances only PLAYER_ENTERING_WORLD / ZONE_CHANGED_NEW_AREA; inside a few boss/loot events (no combat log).
+-- The clock ticks once a second only while the window shows an unfinished run. No frames are made in combat.
+-- A run ends at its last boss or when you leave alive (a corpse run does not end it): a card shows the clear time, bosses,
+-- the drops that were upgrades for you and who got them, what you still miss there, and a recap for the chat box (you press
+-- Enter; nothing is ever sent). TorporSimCharDB.runs keeps the last 10 cards; /tsim run 2 shows the second newest.
+local _, ns = ...
+ns = ns or _G.TorporSim or {}
+_G.TorporSim = ns
+ns.L = ns.L or setmetatable({}, { __index = function(_, k) return k end })
+local L = ns.L
+local TR = {}
+ns.Tracker = TR
+
+-- run model 2 (4.20, F223; spec naowh-dungeon-runs.md): back within GRACE after leaving is the same run (the time outside after the
+-- pull is kept apart), never past CAP since the door; a new instance copy, a reset seen outside or a boss killed twice starts a new run
+local DEFEATED_TTL = 1800 -- F158: bosses killed stay "defeated earlier" 30 min after you leave (past the 15 min grace)
+local GRACE, CAP, FEED, PER_BOSS, LINES, KEEP, UPS = 900, 4 * 3600, 5, 3, 22, 10, 20
+-- summon bosses many groups skip: a run is finished without them
+local OPTIONAL = { ["Avatar of Hakkar"] = true, ["Kirtonos the Herald"] = true }
+local INNER = { "ENCOUNTER_END", "BOSS_KILL", "CHAT_MSG_COMBAT_HOSTILE_DEATH", "CHAT_MSG_COMBAT_FRIENDLY_DEATH", "CHAT_MSG_LOOT", "PLAYER_REGEN_DISABLED", "GROUP_ROSTER_UPDATE", "UNIT_CONNECTION", "PLAYER_FLAGS_CHANGED", "PARTY_KILL" }
+
+local Guard = ns.Guard or function(_, f) return f end
+local NS = ns.NoSecret or function(v) return v end -- secret values read as absent
+local function pc(f, ...) if type(f) ~= "function" then return nil end local ok, a, b, c, d, e, g, h, i = pcall(f, ...); if ok then return NS(a), NS(b), NS(c), NS(d), NS(e), NS(g), NS(h), NS(i) end end
+local function now() return pc(_G.time) or 0 end
+local function idOf(s) return type(s) == "string" and tonumber(s:match("item:(%d+)")) or nil end
+local function char()
+    if type(_G.TorporSimCharDB) ~= "table" then _G.TorporSimCharDB = {} end
+    return _G.TorporSimCharDB
+end
+local function inCombat() return _G.InCombatLockdown and _G.InCombatLockdown() end
+
+-- a client format string ("%s receives loot: %s.") -> anchored Lua pattern: magic characters escaped, %s -> (.+), %d -> (%d+)
+local function fmtPattern(g)
+    g = g:gsub("%%%d*%$?([sd])", function(k) return k == "s" and "\1" or "\2" end)
+    g = g:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+    g = g:gsub("\1", "(.+)"):gsub("\2", "(%%d+)")
+    return "^" .. g .. "$"
+end
+-- first spec {global name, English fallback, tag} whose pattern matches msg -> spec, captures...
+local function scanFmt(msg, specs)
+    if type(msg) ~= "string" then return nil end
+    for _, sp in ipairs(specs) do
+        local g = _G[sp[1]]
+        local c = { msg:match(fmtPattern(type(g) == "string" and g or sp[2])) }
+        if c[1] then return sp, unpack(c) end
+    end
+end
+-- only real loot lines (not "Bob has selected Need for: [x]" roll lines); tag "self" = "You receive ..."
+local LOOT = { { "LOOT_ITEM_SELF_MULTIPLE", "You receive loot: %sx%d.", "self" }, { "LOOT_ITEM_SELF", "You receive loot: %s.", "self" },
+    { "LOOT_ITEM_PUSHED_SELF_MULTIPLE", "You receive item: %sx%d.", "self" }, { "LOOT_ITEM_PUSHED_SELF", "You receive item: %s.", "self" },
+    { "LOOT_ITEM_MULTIPLE", "%s receives loot: %sx%d." }, { "LOOT_ITEM", "%s receives loot: %s." } }
+local DEATH = { { "UNITDIESOTHER", "%s dies." }, { "SELFKILLOTHER", "You have slain %s!" }, { "PARTYKILLOTHER", "%s is slain by %s!" } }
+
+---------------------------------------------------------------- data
+-- zone id of the instance you are in (party/raid), or nil: instance map id via Panels.MapIds, else the instance name
+function TR.CurrentZone()
+    local name, itype, _, _, _, _, _, mapId = pc(_G.GetInstanceInfo)
+    if itype ~= "party" and itype ~= "raid" then return nil end
+    local MAP = ns.Panels and ns.Panels.MapIds or {}
+    for z, m in pairs(MAP) do if m == mapId and ns.Instances and ns.Instances[z] then return z end end
+    for z, d in pairs(ns.Instances or {}) do if d[1] == name then return z end end
+    local p = _G.TorporSimDB and _G.TorporSimDB.plan -- a zone only the plan knows
+    for z, n in pairs(p and p.names and p.names.zone or {}) do if n == name then return z end end
+end
+
+-- how much an item is worth to you: gear-value % (Level.lua), the plan's EP gain, or "wanted" for plan items
+local function worth(id)
+    local w = ns.Wanted and ns.Wanted(id)
+    local LV = ns.Level
+    local g = LV and LV.UpgradeGain and LV.UpgradeGain(id)
+    local pct = g and LV.GearPct and LV.GearPct(g)
+    if not g and not w then return nil end
+    return { id = id, pct = pct, gain = g, wanted = w and true or false, rank = w and w.rank }
+end
+TR.Worth = worth
+
+local run -- the live run (state section below)
+-- bosses of zone `z`: {npc, name, items = {worth...} (best first, upgrades and wanted only), killed = time|nil}
+function TR.Bosses(z, kills)
+    kills = kills or {}
+    local out, byNpc = {}, {}
+    local inst = ns.Instances and ns.Instances[z]
+    for _, b in ipairs(inst and inst[2] or {}) do
+        local e = { npc = b[1], name = b[2], ids = {} }
+        for _, id in ipairs(b[3]) do e.ids[#e.ids + 1] = id end
+        out[#out + 1] = e; byNpc[b[1]] = e
+    end
+    local p = _G.TorporSimDB and _G.TorporSimDB.plan
+    for _, d in ipairs(p and p.drops or {}) do -- the plan's drops for this zone join their boss (or add it)
+        if d[2] == z and d[3] and d[3] > 0 then
+            local e = byNpc[d[3]]
+            if not e then
+                local n = p.names and p.names.npc and p.names.npc[d[3]] or L["Unknown boss"]
+                e = { npc = d[3], name = n, ids = {} }; out[#out + 1] = e; byNpc[d[3]] = e
+            end
+            e.ids[#e.ids + 1] = d[1]
+        end
+    end
+    for _, e in ipairs(out) do
+        local items, seen = {}, {}
+        local own = ns.OwnedItems and ns.OwnedItems() or {}
+        for _, id in ipairs(e.ids) do
+            if not seen[id] and not own[id] then
+                seen[id] = true
+                local w = worth(id)
+                if w then items[#items + 1] = w end
+            end
+        end
+        table.sort(items, function(a, b)
+            if a.wanted ~= b.wanted then return a.wanted end
+            return (a.pct or a.gain or 0) > (b.pct or b.gain or 0)
+        end)
+        e.items, e.ids = items, nil
+        e.killed = kills[e.npc] or kills[e.name]
+        if not e.killed and run and run.zone == z and run.earlier and run.earlier[e.npc] then e.earlier = true end
+    end
+    return out
+end
+
+local function zoneName(z)
+    local inst = ns.Instances and ns.Instances[z]
+    local p = _G.TorporSimDB and _G.TorporSimDB.plan
+    return inst and inst[1] or (p and p.names and p.names.zone and p.names.zone[z]) or L["Unknown dungeon"]
+end
+
+---------------------------------------------------------------- run state (TorporSimCharDB.run survives /reload)
+function TR.Run() return run end
+
+-- the favourites line on entering (F232): once per visit (the run keeps the flag, so a reload or a short exit says nothing again)
+local function favLine(r)
+    if r.favSaid then return end
+    r.favSaid = true
+    local J = ns.Journal
+    local ok, list = pcall(function() return J and J.FavDrops and J.FavDrops(zoneName(r.zone)) end)
+    if not ok or type(list) ~= "table" or #list == 0 then return end
+    local parts = {}
+    for i, f in ipairs(list) do
+        if i > 4 then parts[#parts + 1] = string.format(L["+%d more"], #list - 4); break end
+        parts[#parts + 1] = (f.n or ("item " .. tostring(f.id))) .. " (" .. tostring(f.boss) .. ")"
+    end
+    print(L["TorporSim: your favourites drop here:"] .. " " .. table.concat(parts, ", "))
+end
+-- a fresh run from the door (waiting for its first pull)
+local seenGuid, bossSet = {}, nil -- session only: trash GUIDs counted this run, journal boss NPC ids of the run's zone
+local function isParty() local _, it = pc(_G.GetInstanceInfo); return it == "party" end -- raid lockouts last days: no 30 min memory, no trash learning
+local function newRun(z, extra)
+    seenGuid, bossSet = {}, nil
+    run = { zone = z, t0 = now(), kills = {}, loot = {}, last = now(), dungeon = isParty() or nil }
+    for k, v in pairs(extra or {}) do run[k] = v end
+    char().run = run
+    return run
+end
+
+-- isLogin: PLAYER_ENTERING_WORLD's first argument (a login outside closes the run)
+function TR.Enter(isLogin)
+    local z = TR.CurrentZone()
+    if not z then
+        if isLogin then char().run = nil end
+        if run then
+            run.last = now()
+            if not pc(_G.UnitIsDeadOrGhost, "player") then run.leftAt = now() end
+            if not run.finished and not pc(_G.UnitIsDeadOrGhost, "player") then TR.EndRun(run) end -- a ghost is on a corpse run
+            TR.Remember(run)
+            local C, last = ns.Consent, char().runs and char().runs[1]
+            if C and C.Answered and not C.Answered("podium") and type(last) == "table" and last.guild and last.t0 == run.t0 and _G.C_Timer and _G.C_Timer.After then
+                _G.C_Timer.After(5, function() pcall(C.Ask, "podium") end) -- one question, outside the instance (Ask never asks twice)
+            end
+        end
+        run = nil -- outside: no stale run in the window (char().run keeps it for a resume and the "last run" line)
+        TR.SetInside(false)
+        return nil
+    end
+    local saved = char().run
+    -- the same run: never left alive (a reload, a login or a zone change inside, a corpse run) or back within the grace; never past the cap
+    if type(saved) == "table" and saved.zone == z and now() - (saved.t0 or 0) < CAP and (not saved.leftAt or now() - saved.leftAt < GRACE) then
+        run = saved
+        if run.leftAt and run.start then run.outside = (run.outside or 0) + now() - run.leftAt end
+        run.leftAt, run.last = nil, now()
+    else
+        newRun(z)
+        local m = char().defeated and char().defeated[z] -- F158: bosses killed in the last 30 min of the same copy stay down
+        if run.dungeon and type(m) == "table" and type(m.kills) == "table" and now() - (m.at or 0) < DEFEATED_TTL then
+            run.earlier, run.earlierCopy, run.partial, run.earlierPartial = m.kills, m.copy, true, true
+        elseif m then char().defeated[z] = nil end
+    end
+    run.entered = now()
+    favLine(run)
+    TR.SetInside(true)
+    TR.Show()
+    return run
+end
+
+-- leaving: the bosses down in this visit (and the ones already down earlier) are remembered for 30 minutes, with the instance copy
+-- when it is known (TorporSimCharDB is what TorporSync reads, so the memory also rides the SavedVariables file; never a name or gold)
+function TR.Remember(r)
+    if type(r) ~= "table" or not r.zone or not r.dungeon then return end
+    local kills = {}
+    for npc in pairs(r.earlier or {}) do kills[npc] = true end
+    for _, b in ipairs(TR.Bosses(r.zone, r.kills)) do if b.killed then kills[b.npc] = true end end
+    if not next(kills) then return end
+    local c = char()
+    if type(c.defeated) ~= "table" then c.defeated = {} end
+    local old, fresh = c.defeated[r.zone], false
+    for npc in pairs(kills) do if not (old and old.kills and old.kills[npc]) then fresh = true end end
+    c.defeated[r.zone] = { at = (old and not fresh and old.at) or now(), kills = kills, copy = r.copy or r.earlierCopy }
+end
+
+-- PARTY_KILL (attacker GUID, target GUID): the passive kill scanner. A creature GUID that is not a journal boss counts once as
+-- trash; a secret or missing GUID is skipped, never guessed (probe counters answer the in-game question whether it is readable)
+local probe = { counted = 0, secret = 0, bosses = 0, other = 0 }
+function TR.KillProbe() return { counted = probe.counted, secret = probe.secret, bosses = probe.bosses, other = probe.other } end
+function TR.PartyKill(_, guid)
+    if not run or run.finished or not run.dungeon then return false end
+    local sec = _G.issecretvalue
+    if type(guid) ~= "string" or (type(sec) == "function" and sec(guid) == true) then probe.secret = probe.secret + 1; return false end
+    local id = guid:match("^Creature%-%d+%-%d+%-%d+%-%d+%-(%d+)%-%x+$")
+    if not id then probe.other = probe.other + 1; return false end
+    if not bossSet then
+        bossSet = {}
+        for _, b in ipairs(TR.Bosses(run.zone)) do bossSet[b.npc] = true end
+    end
+    if bossSet[tonumber(id)] then probe.bosses = probe.bosses + 1; return false end
+    if seenGuid[guid] then return false end
+    seenGuid[guid] = true
+    run.trash = (run.trash or 0) + 1
+    probe.counted = probe.counted + 1
+    return true
+end
+function TR.InnerEvents() return INNER end
+
+local function allDead(r)
+    for _, b in ipairs(TR.Bosses(r.zone, r.kills)) do if not b.killed and not b.earlier and not OPTIONAL[b.name] then return false end end
+    return true
+end
+
+local function killed(name)
+    if not run or not name then return end
+    for _, b in ipairs(TR.Bosses(run.zone)) do
+        -- killed again this run, well after the first kill (one kill sends ENCOUNTER_END, BOSS_KILL and a death line): someone reset;
+        -- a new run that sets no best
+        if b.name == name and run.kills[b.npc] and now() - (run.t0 + run.kills[b.npc]) > 120 then
+            if not run.finished then TR.EndRun(run) end
+            newRun(run.zone, { partial = true, copy = run.copy, favSaid = true })
+        end
+        if b.name == name and not run.kills[b.npc] then
+            if not run.start then run.start, run.partial, run.earlierPartial = now(), true, nil end -- a kill before any pull: the clock starts here, partial
+            run.kills[b.npc] = now() - run.t0; run.last = now()
+            run.splits = run.splits or {}
+            run.splits[#run.splits + 1] = { boss = b.name, t = now() - (run.start or run.t0) }
+            run.podFor = b.name -- the boss podium is read once out of combat (TR.BossPod)
+            local last = allDead(run)
+            if last then run.finished = now(); if TR.StopClock then TR.StopClock() end end -- the last boss stops the clock and ends the run
+            if not inCombat() then TR.BossPod() end -- finished: no toast, the card shows
+            if last then TR.EndRun(run) end
+            TR.Refresh()
+            return true
+        end
+    end
+end
+TR.Killed = killed
+
+-- CHAT_MSG_LOOT: "You receive loot: [x]." / "Name receives loot: [x]." only (the client's LOOT_ITEM* strings; roll lines are
+-- ignored); upgrades for you are highlighted
+function TR.Loot(msg)
+    if not run then return end
+    local sp, c1 = scanFmt(msg, LOOT)
+    if not sp then return end
+    local id = idOf(msg)
+    if not id then return end
+    local link = msg:match("(|c%x+|Hitem:.-|h|r)") or ("item:" .. id)
+    local who = sp[3] == "self" and L["You"] or c1
+    local w = worth(id)
+    run.loots = run.loots or {}; run.loots[who] = (run.loots[who] or 0) + 1
+    table.insert(run.loot, 1, { id = id, link = link, who = who, up = w and true or false, pct = w and w.pct })
+    while #run.loot > FEED do table.remove(run.loot) end
+    if w then run.ups = run.ups or {}; if #run.ups < UPS then run.ups[#run.ups + 1] = { link = link, who = who, pct = w.pct } end end
+    run.last = now()
+    TR.Refresh()
+end
+
+-- CHAT_MSG_COMBAT_FRIENDLY_DEATH: "Bob dies." / "You die."; only group members count (mobs of a friendly faction are ignored)
+function TR.Died(msg)
+    if not run or type(msg) ~= "string" then return end
+    local sp, name = scanFmt(msg, { { "UNITDIESOTHER", "%s dies." } })
+    local who = name
+    if not who and msg == (_G.UNITDIESSELF or "You die.") then who = L["You"] end
+    if not who then return end
+    local mine = who == L["You"] or ns.IsMe(who)
+    local units = ns.Awards and ns.Awards.Units and ns.Awards.Units() or { "party1", "party2", "party3", "party4" }
+    for _, u in ipairs(units) do if not mine and u ~= "player" and ns.SameName(who, ns.UnitFullName(u)) then mine = true end end
+    if not mine then return end
+    run.deaths = run.deaths or {}; run.deaths[who] = (run.deaths[who] or 0) + 1
+end
+
+function TR.Clock(sec)
+    sec = math.max(0, math.floor(sec or 0))
+    local f = math.floor
+    if sec >= 3600 then return string.format("%d:%02d:%02d", f(sec / 3600), f(sec % 3600 / 60), sec % 60) end
+    return string.format("%d:%02d", f(sec / 60), sec % 60)
+end
+
+-- an instance copy id read inside (Lockouts.lua samples creature GUIDs): the first fixes the run's copy; a different one (a reset, then
+-- back within the grace) closes the old run and opens a fresh one from the door, carrying a pull seen since the door
+function TR.Copy(copy)
+    if not run or type(copy) ~= "string" then return nil end
+    if not run.copy then
+        run.copy = copy
+        if run.earlier and run.earlierCopy and run.earlierCopy ~= copy then -- another copy: the bosses are alive again
+            run.earlier = nil
+            if run.earlierPartial then run.partial, run.earlierPartial = nil, nil end
+        end
+        return run
+    end
+    if run.copy == copy then return run end
+    local old, entered = run, run.entered or now()
+    if not old.finished then TR.EndRun(old) end
+    run = nil
+    newRun(old.zone, { t0 = entered, copy = copy, favSaid = true, entered = entered, start = old.start and old.start >= entered and old.start or nil })
+    TR.Refresh()
+    return run
+end
+-- "X has been reset." (Lockouts.lua reads the system line): outside, the kept run ends (the next entry is a new copy); inside it changes nothing
+-- remote: the party leader's reset notice (F226), never passed on
+function TR.Reset(_, remote)
+    if TR.CurrentZone() then return nil end
+    char().run, run, char().defeated = nil, nil, nil
+    if not remote and TR.Share then TR.Share("r;" .. tostring(pc(_G.UnitGUID, "player"))) end
+    return true
+end
+-- the run window's End run button: the first click asks (3 s), the second stops the clock at the last kill, closes the run (a run
+-- without a kill leaves no card) and opens a new one waiting for its pull. Nothing once you left the instance.
+local confirmAt
+function TR.EndClick()
+    if not run or not TR.CurrentZone() then confirmAt = nil; return nil end
+    if not confirmAt or now() - confirmAt > 3 then confirmAt = now(); return "confirm" end
+    confirmAt = nil
+    local old, last = run, nil
+    for _, k in pairs(old.kills) do if not last or k > last then last = k end end
+    if not old.finished then old.finished = last and (old.t0 + last) or now(); TR.EndRun(old) end
+    newRun(old.zone, { favSaid = true, entered = now() })
+    if TR.StopClock then TR.StopClock() end
+    TR.Show()
+    return "ended"
+end
+
+---------------------------------------------------------------- dungeon timer (M+ style, on this same window)
+-- Par and the guild's best come from the site (signed update kind "par" -> TR.SetPar): {[instanceId] = {par, runs, best = {total, splits = {boss = secs}}}}.
+-- No par yet: plain elapsed time and splits against your own best (TorporSimCharDB.best). The clock starts at the first combat inside.
+local TIERS = { { "gold", 0.6 }, { "silver", 0.8 }, { "bronze", 1.0 } }
+local PROVISIONAL = 5
+local function timerOn()
+    local S = ns.Settings
+    return not (S and S.Get and S.Get("timer") == false)
+end
+local function instOf(z) local MAP = ns.Panels and ns.Panels.MapIds or {}; return MAP[z] or z end
+local function pdb() _G.TorporSimDB = _G.TorporSimDB or {}; return _G.TorporSimDB end
+function TR.SetPar(t) if type(t) == "table" then pdb().par = t end end
+local function parOf(z) local p = pdb().par; p = type(p) == "table" and p[instOf(z)] or (type(p) == "table" and p[tostring(instOf(z))]); return type(p) == "table" and p or nil end
+-- F225: a pasted run of someone else (RunShare.lua, opt-in) replaces your bests for the run window while it is picked
+local function sharedBest(z)
+    local RS = ns.RunShare
+    local ok, b = pcall(function() return RS and RS.Best and RS.Best(instOf(z)) end)
+    return ok and type(b) == "table" and b or nil
+end
+local function bestOf(z)
+    local p = parOf(z)
+    if p and type(p.best) == "table" then return p.best, true end
+    local b = char().best
+    b = type(b) == "table" and b[instOf(z)] or nil
+    return type(b) == "table" and b or nil, false
+end
+-- inline medal / record icon for chat-style text: "|T...:size|t"
+local MEDIA = "Interface\\AddOns\\TorporSim\\Media\\"
+function TR.MedalIcon(tier, size) return tier and ("|T" .. MEDIA .. "medal_" .. tier .. ".tga:" .. (size or 14) .. "|t") or "" end
+function TR.RecordIcon(size) return "|T" .. MEDIA .. "record_badge.tga:" .. (size or 14) .. "|t" end
+-- medal for a clear time against par: gold <= 60 %, silver <= 80 %, bronze <= 100 %, else nil
+function TR.Tier(secs, par)
+    if not par or par <= 0 or not secs then return nil end
+    for _, t in ipairs(TIERS) do if secs <= par * t[2] then return t[1] end end
+end
+-- bar segments: for each medal the time left until its limit (negative = missed), and how much of its span is still unspent
+function TR.BarState(elapsed, par)
+    if not par or par <= 0 then return nil end
+    local out, prev = {}, 0
+    for _, t in ipairs(TIERS) do
+        local lim = par * t[2]
+        out[#out + 1] = { tier = t[1], limit = lim, left = lim - elapsed, frac = math.max(0, math.min(1, (lim - math.max(elapsed, prev)) / (lim - prev))), width = (lim - prev) / par }
+        prev = lim
+    end
+    return { segments = out, over = elapsed > par and elapsed - par or nil }
+end
+-- graphic bar: fill share (elapsed/par, clamped 0-1) and the pace tint: gold <= 60 %, silver <= 80 %, copper <= par, crimson past par
+local PACE = { gold = { 1, 0.835, 0.353 }, silver = { 0.784, 0.847, 0.91 }, bronze = { 1, 0.541, 0.239 }, over = { 1, 0.29, 0.29 } } -- FFD55A C8D8E8 FF8A3D FF4A4A
+function TR.BarFill(elapsed, par)
+    if not par or par <= 0 then return nil end
+    local tier = TR.Tier(elapsed, par)
+    return math.max(0, math.min(1, elapsed / par)), PACE[tier or "over"], tier or "over"
+end
+-- timer_bar.tga (512x64): the track inside the gold frame runs from x 30 to 482 of 512, 21 to 43 of 64; the notches sit at 60/80/100 % of it
+TR.BAR = { w = 512, h = 64, l = 30, r = 482, t = 21, b = 43 }
+-- x offset (px) of a share 0-1 of the track when the art is drawn `width` px wide
+function TR.BarX(share, width) local B = TR.BAR; return (B.l + share * (B.r - B.l)) / B.w * width end
+local BAR_ROWS = 3 -- text rows the bar takes: labels above the notches, then the bar
+local function elapsedOf(r) return math.max(0, (r.finished or now()) - (r.start or r.t0 or now())) end
+
+-- the timer lines of the window: deaths + clock, medal times, boss splits against the best; {} when the timer is off
+function TR.TimerLines(r)
+    if not r or not timerOn() then return {} end
+    local out, el = {}, elapsedOf(r)
+    local par = parOf(r.zone)
+    local ptime = par and tonumber(par.par)
+    local nd = 0
+    for _, n in pairs(r.deaths or {}) do nd = nd + n end
+    local head = string.format(L["%d deaths"], nd) .. "   " .. TR.Clock(el)
+    if (r.outside or 0) > 0 then head = head .. "  " .. string.format(L["(%s outside)"], TR.Clock(r.outside)) end
+    if r.partial then head = head .. "  " .. L["partial"] end
+    if r.leaderPull then head = head .. "  " .. L["leader's pull"] end
+    if ptime then head = head .. " / " .. TR.Clock(ptime) .. ((par.runs or 0) < PROVISIONAL and ("  " .. L["provisional"]) or "") end
+    local late = ptime and el > ptime
+    out[#out + 1] = { head, 1, late and 0.3 or 1, late and 0.3 or 1 }
+    local bs = ptime and TR.BarState(el, ptime)
+    if bs and TR.graphic then -- the frame draws the bar over these rows
+        out[#out + 1] = { "", 1, 1, 1, bar = { bs = bs, elapsed = el, par = ptime } }
+        for _ = 2, BAR_ROWS do out[#out + 1] = { "", 1, 1, 1 } end
+    elseif bs then
+        local t = {}
+        for _, sg in ipairs(bs.segments) do t[#t + 1] = TR.MedalIcon(sg.tier) .. " " .. (sg.left >= 0 and TR.Clock(sg.left) or "-") end
+        out[#out + 1] = { table.concat(t, "  "), 0.9, 0.8, 0.3 }
+        if bs.over then out[#out + 1] = { "+" .. TR.Clock(bs.over), 1, 0.3, 0.3 } end
+    end
+    return out
+end
+
+-- "[8:40] Boss (-0:27)": the split against the best (guild or yours); nil best = no difference shown
+function TR.SplitText(boss, t, best)
+    local b = best and best.splits and best.splits[boss]
+    local s = string.format("[%s] %s", TR.Clock(t), boss)
+    if b then local d = t - b; s = s .. string.format(" (%s%s)", d < 0 and "-" or "+", TR.Clock(math.abs(d))) end
+    return s
+end
+
+-- "The Deadmines  2:05  1/2" for a run (the clock stops at the last boss or when you left)
+local function summary(r)
+    local name = zoneName(r.zone)
+    local bosses = TR.Bosses(r.zone, r.kills)
+    local dead = 0
+    for _, b in ipairs(bosses) do if b.killed then dead = dead + 1 end end
+    return string.format("%s  %s  %d/%d", name, TR.Clock((r.finished or (r == run and now()) or r.last or r.t0) - (r.start or r.t0)), dead, #bosses), bosses
+end
+
+-- the window's text lines: {text, r, g, b}; pure, so tests read it without frames. Header, loot feed, then the bosses (the
+-- next unkilled boss lists its upgrade drops, later ones only a count); never more than LINES.
+function TR.Lines()
+    if not run then
+        local out = { { L["No active run"], 1, 0.82, 0 } }
+        local last = char().run
+        if type(last) == "table" and last.zone then out[#out + 1] = { L["Last run"] .. ": " .. (summary(last)), 0.7, 0.7, 0.7 } end
+        return out
+    end
+    local head, bosses = summary(run)
+    local out = { { head, 1, 0.82, 0 } }
+    for _, l in ipairs(TR.TimerLines(run)) do out[#out + 1] = l end
+    local learned = type(pdb().trashSeen) == "table" and tonumber(pdb().trashSeen[instOf(run.zone)]) or nil
+    if (run.trash or 0) > 0 or learned then out[#out + 1] = { string.format(L["Trash %.0f / learned %s"], run.trash or 0, tonumber(learned) and string.format("%.0f", learned) or "?"), 0.7, 0.7, 0.7 } end
+    local LK = ns.Lockouts -- F041: "Instances this hour: n/5 (next free in m:ss)"
+    local okl, ls = pcall(function() return LK and LK.Status and LK.Status() end)
+    if okl and type(ls) == "string" then out[#out + 1] = { ls, 0.7, 0.7, 0.7 } end
+    local oks, sl = pcall(function() return ns.Rolls and ns.Rolls.SessionLines and ns.Rolls.SessionLines() end) -- F046: the /roll session (leader / looter only)
+    for _, l in ipairs(oks and type(sl) == "table" and sl or {}) do out[#out + 1] = l end
+    local TH = ns.Threat -- F199: group threat on the mob you fight (in combat), each row with a thin bar
+    local okt, tl = pcall(function() return TH and TH.Lines and TH.Lines() end)
+    for _, l in ipairs(okt and type(tl) == "table" and tl or {}) do out[#out + 1] = l end
+    local best = sharedBest(run.zone) or bestOf(run.zone)
+    if best and best.from then out[#out + 1] = { string.format(L["Compared with %s: %s"], best.from, TR.Clock(best.total or 0)), 0.6, 0.8, 1 } end
+    local favAt = {} -- F232: bosses that still drop a favourite you do not have get a star
+    local J = ns.Journal
+    local okf, favs = pcall(function() return J and J.FavDrops and J.FavDrops(zoneName(run.zone)) end)
+    for _, f in ipairs(okf and type(favs) == "table" and favs or {}) do favAt[f.boss] = true end
+    local splitOf = {}
+    for _, sp in ipairs(run.splits or {}) do splitOf[sp.boss] = sp.t end
+    if #run.loot > 0 then
+        out[#out + 1] = { L["Loot"], 1, 0.82, 0 }
+        for _, e in ipairs(run.loot) do
+            local t = e.who .. ": " .. e.link .. (e.up and ("  " .. (e.pct and string.format("%+.1f%%", e.pct) or L["Upgrade"])) or "")
+            if e.up then out[#out + 1] = { t, 0.2, 1, 0.2 } else out[#out + 1] = { t, 0.7, 0.7, 0.7 } end
+        end
+    end
+    local nextShown = false
+    local RM = ns.Reminders -- 4.20: "coin: not looted" / "coin: looted" on bosses that give the daily Undermine coin
+    local function coin(b) local ok, t = pcall(function() return RM and RM.CoinTag and RM.CoinTag(b.npc) end); return ok and t or "" end
+    for _, b in ipairs(bosses) do
+        if b.killed then
+            out[#out + 1] = { "|TInterface\\RAIDFRAME\\ReadyCheck-Ready:12|t " .. TR.SplitText(b.name, splitOf[b.name] or b.killed, best), 0.5, 0.8, 0.5 }
+        elseif b.earlier then
+            out[#out + 1] = { "   " .. b.name .. "  (" .. L["defeated earlier"] .. ")", 0.55, 0.7, 0.55 }
+        elseif not nextShown then
+            nextShown = true
+            out[#out + 1] = { "> " .. (favAt[b.name] and "* " or "") .. b.name .. coin(b), 1, 1, 1 }
+            for i, it in ipairs(b.items) do
+                if i > PER_BOSS then out[#out + 1] = { string.format("      " .. L["+%d more"], #b.items - PER_BOSS), 0.6, 0.6, 0.6 }; break end
+                local n = ns.Panels and ns.Panels.GetItem and ns.Panels.GetItem(it.id)
+                local tag = it.pct and string.format("%+.1f%%", it.pct) or (it.rank and ("#" .. it.rank)) or L["wanted"]
+                out[#out + 1] = { string.format("      %s  %s", n or ("item " .. it.id), tag), 0.2, 1, 0.2 }
+            end
+        else
+            local n = #b.items
+            out[#out + 1] = { (favAt[b.name] and "*  " or "   ") .. b.name .. (n > 0 and ("  " .. string.format(n == 1 and L["%d upgrade"] or L["%d upgrades"], n)) or "") .. coin(b), 0.9, 0.9, 0.9 }
+        end
+    end
+    while #out > LINES do table.remove(out) end
+    return out
+end
+
+-- F106: the next unkilled boss's assignment card -> boss name, rows { text =, click = } (BossCards.lua); nothing without a run or a card
+function TR.CardRows()
+    local BC = ns.BossCards
+    if not (run and not run.finished and BC and BC.Rows) then return nil, {} end
+    for _, b in ipairs(TR.Bosses(run.zone, run.kills)) do
+        if not b.killed then return b.name, BC.Rows(run.zone, b.name) end
+    end
+    return nil, {}
+end
+
+---------------------------------------------------------------- window
+local frame, ticker, pendingShow
+local threatBars = {}
+local function db() _G.TorporSimDB = _G.TorporSimDB or {}; return _G.TorporSimDB end
+
+local BAR_W = 234
+-- bar frame b (see makeBar) for state s on text row `row`; refreshed by paint, so no faster than the tracker's own ticker
+function TR.PaintBar(b, s, row)
+    local w = BAR_W
+    b:ClearAllPoints(); b:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -8 - row * 14); b:Show()
+    local share, c = TR.BarFill(s.elapsed, s.par)
+    local inL, inR = TR.BarX(0, w), TR.BarX(1, w)
+    local u = w / TR.BAR.w
+    b.fill:ClearAllPoints()
+    b.fill:SetPoint("TOPLEFT", b, "TOPLEFT", inL, -TR.BAR.t * u)
+    b.fill:SetSize(math.max(1, (inR - inL) * share), (TR.BAR.b - TR.BAR.t) * u)
+    b.fill:SetVertexColor(c[1], c[2], c[3], 1)
+    local n = #s.bs.segments
+    for i, sg in ipairs(s.bs.segments) do
+        local fs = b.labels[i]
+        fs:ClearAllPoints()
+        fs:SetPoint(i == n and "BOTTOMRIGHT" or "BOTTOM", b, "TOPLEFT", TR.BarX(sg.limit / s.par, w) + (i == n and 6 or 0), 0)
+        if i == n and s.bs.over then fs:SetText("+" .. TR.Clock(s.bs.over)); fs:SetTextColor(PACE.over[1], PACE.over[2], PACE.over[3])
+        else fs:SetText(TR.MedalIcon(sg.tier, 12) .. " " .. (sg.left >= 0 and TR.Clock(sg.left) or "-")); fs:SetTextColor(1, 1, 1) end
+    end
+end
+
+-- the bar's frame; nil (text fallback) when the client cannot make textures
+local function makeBar(f)
+    local ok, b = pcall(function()
+        local b = _G.CreateFrame("Frame", nil, f)
+        b:SetSize(BAR_W, BAR_W / 8)
+        b.fill = b:CreateTexture(nil, "ARTWORK")
+        b.fill:SetTexture(MEDIA .. "timer_fill.tga")
+        local fr = b:CreateTexture(nil, "OVERLAY")
+        fr:SetAllPoints(); fr:SetTexture(MEDIA .. "timer_bar.tga")
+        b.labels = {}
+        for i = 1, #TIERS do b.labels[i] = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall") end
+        return b
+    end)
+    return ok and b or nil
+end
+
+---------------------------------------------------------------- raid cooldown column (F212): the list and the AOE-taunt hold line, right of the run lines
+local CD_ROWS, CD_W, RUN_W = 14, 196, 250
+local cdUI = { lines = {}, own = {} } -- the column's font strings and swipe icons (kept here, not on the frame)
+-- { { text, r, g, b } }; empty when no part is on or I am not grouped (Raid.lua Cds draws nothing of its own)
+function TR.CdLines()
+    local C = ns.Raid and ns.Raid.Cds
+    if not (C and pc(_G.IsInGroup)) then return {} end
+    local ok, l = pcall(C.Lines, CD_ROWS)
+    return ok and type(l) == "table" and l or {}
+end
+-- my own tracked spells as icon + cooldown swipe, fed straight from the duration object (a display sink: never read as a number)
+local function paintOwn(f, y)
+    local C = ns.Raid and ns.Raid.Cds
+    local own = C and C.OwnSpells and C.OwnSpells() or {}
+        for i = 1, 4 do
+        local b, sp = cdUI.own[i], own[i]
+        if sp and not b then
+            local ok, nb = pcall(function()
+                local x = _G.CreateFrame("Frame", nil, f)
+                x:SetSize(20, 20)
+                x.tex = x:CreateTexture(nil, "ARTWORK"); x.tex:SetAllPoints()
+                x.cd = _G.CreateFrame("Cooldown", nil, x, "CooldownFrameTemplate"); x.cd:SetAllPoints()
+                return x
+            end)
+            b = ok and nb or nil
+            cdUI.own[i] = b
+        end
+        if b then
+            if sp then
+                b:ClearAllPoints(); b:SetPoint("TOPLEFT", f, "TOPLEFT", RUN_W + 8 + (i - 1) * 24, -y)
+                pcall(b.tex.SetTexture, b.tex, sp.tex)
+                local d = C.OwnDuration(sp.key)
+                if d and b.cd.SetCooldownFromDurationObject then pcall(b.cd.SetCooldownFromDurationObject, b.cd, d) end
+                b:Show()
+            else b:Hide() end
+        end
+    end
+end
+local function paintCds(f, nLines)
+    local cl = TR.CdLines()
+    local on = #cl > 0
+    for i = 1, CD_ROWS do
+        local fs = cdUI.lines[i]
+        if not fs and on and f.CreateFontString then
+            fs = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            fs:SetPoint("TOPLEFT", RUN_W + 8, -30 - (i - 1) * 14); fs:SetWidth(CD_W - 8); fs:SetJustifyH("LEFT"); fs:SetWordWrap(false)
+            cdUI.lines[i] = fs
+        end
+        local l = cl[i]
+        if fs then
+            if l then fs:SetText(l.text); fs:SetTextColor(l.r or 1, l.g or 1, l.b or 1); fs:Show() else fs:Hide() end
+        end
+    end
+    if on then pcall(paintOwn, f, 8)
+    else for _, b in pairs(cdUI.own) do if b and b.Hide then b:Hide() end end end -- column off: nothing outside the frame
+    f:SetWidth(on and (RUN_W + CD_W) or RUN_W)
+    return on and (30 + #cl * 14) or 0
+end
+
+local function paint()
+    if not frame or not frame:IsShown() then return end
+    local lines = TR.Lines()
+    local barAt
+    for i, fs in ipairs(frame.lines) do
+        local l = lines[i]
+        if l then fs:SetText(l[1]); fs:SetTextColor(l[2], l[3], l[4]); fs:Show(); if l.bar then barAt = i end else fs:Hide() end
+    end
+    local bars = threatBars -- F199: a 2 px bar under each threat row, width = share of the top threat
+    local used = 0
+    for i, l in ipairs(lines) do
+        if l.threat and i <= #frame.lines then
+            used = used + 1
+            local tx = bars[used]
+            if not tx then tx = frame:CreateTexture(nil, "ARTWORK"); tx:SetColorTexture(1, 1, 1, 0.55); bars[used] = tx end
+            tx:ClearAllPoints(); tx:SetPoint("TOPLEFT", frame, "TOPLEFT", 8, -8 - i * 14 + 2)
+            tx:SetSize(math.max(1, 234 * math.min(1, l.threat)), 2); tx:SetVertexColor(l[2], l[3], l[4]); tx:Show()
+        end
+    end
+    for k = used + 1, #bars do bars[k]:Hide() end
+    if frame.art then frame.art:SetShown(barAt ~= nil) end -- timer_frame panel while a timed run is shown
+    if frame.bar then
+        if barAt then TR.PaintBar(frame.bar, lines[barAt].bar, barAt) else frame.bar:Hide() end
+    end
+    local endOn = run ~= nil and not run.finished
+    if frame.endBtn then frame.endBtn:SetShown(endOn) end
+    local R = ns.Rolls
+    local rollOn = R and R.Session and R.Session() ~= nil and R.CanLead and R.CanLead() and true or false -- F046: Close / Announce / Re-roll tied
+    for _, b in ipairs(frame.rollBtns or {}) do -- above the End run button only while that one shows (else it would sit on the last line)
+        b:SetShown(rollOn); b:ClearAllPoints(); b:SetPoint("BOTTOMLEFT", b.x or 8, 6 + (endOn and 22 or 0))
+    end
+    local boss, rows = TR.CardRows() -- F106: one button per assignment line; a click sends that one line
+    local nl = math.min(#lines, LINES)
+    for i, b in ipairs(frame.cardBtns or {}) do
+        local r = rows[i]
+        if r then
+            b.row = r; b:SetText(r.text)
+            local fs = b.GetFontString and b:GetFontString()
+            if fs then
+                if fs.SetWidth then fs:SetWidth(220) end
+                if fs.SetWordWrap then fs:SetWordWrap(false) end
+            end
+            if not b.tipSet and b.HookScript then
+                b.tipSet = true
+                b:HookScript("OnEnter", function(self)
+                    local GT = _G.GameTooltip
+                    if GT and self.row and self.row.text then GT:SetOwner(self, "ANCHOR_RIGHT"); GT:SetText(self.row.text, 1, 1, 1, 1, true); GT:Show() end
+                end)
+                b:HookScript("OnLeave", function() if _G.GameTooltip then _G.GameTooltip:Hide() end end)
+            end
+            b:ClearAllPoints(); b:SetPoint("TOPLEFT", 8, -10 - nl * 14 - (i - 1) * 18); b:Show()
+        else b.row = nil; b:Hide() end
+    end
+    local cardsH = #rows > 0 and (#rows * 18 + 4) or 0
+    local base = 16 + nl * 14 + (endOn and 22 or 0) + cardsH + (rollOn and 22 or 0)
+    local cdH = paintCds(frame, #lines) -- F201: ready profession cooldowns under the lines
+    base = math.max(base, cdH + 8)
+    frame:SetHeight(base)
+    local BT = ns.BossTimeline -- F214: boss timeline bars under the lines and the assignment cards
+    if BT and BT.Paint then
+        frame.btBase = base
+        BT.Host(frame)
+        pcall(BT.Paint, frame, 8 + nl * 14 + cardsH)
+    end
+end
+
+local GW = ns.Governor and ns.Governor.wrap or function(_, fn) return function(...) pcall(fn, ...) end end -- Governor.lua breaker
+local function tick(on)
+    if ticker then ticker:Cancel(); ticker = nil end
+    local T = _G.C_Timer
+    if on and T and T.NewTicker then ticker = T.NewTicker(1, GW("Tracker", paint)) end
+end
+
+local function make()
+    local f = _G.CreateFrame("Frame", "TorporSimTracker", _G.UIParent, "BackdropTemplate")
+    f:SetSize(250, 120); f:SetMovable(true); f:EnableMouse(true); f:SetClampedToScreen(true); f:RegisterForDrag("LeftButton")
+    local pos = db().trackerPos
+    if type(pos) == "table" and type(pos[1]) == "string" then f:SetPoint(pos[1], _G.UIParent, pos[2], pos[3], pos[4]) else f:SetPoint("RIGHT", -80, 80) end
+    if f.SetBackdrop then f:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } }); f:SetBackdropColor(0, 0, 0, 0.7) end
+    f.art = f:CreateTexture(nil, "BACKGROUND"); f.art:SetAllPoints(); f.art:SetTexture(MEDIA .. "timer_frame.tga"); f.art:Hide()
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local p, _, rp, x, y = self:GetPoint()
+        db().trackerPos = { p, rp, x, y }
+    end)
+    f:SetScript("OnMouseUp", function(_, btn) if btn == "RightButton" then TR.Hide() end end) -- right-click: close for this run
+    if ns.Arrange then ns.Arrange.Attach("tracker", f) end -- F216: arrange mode places it
+    f.lines = {}
+    for i = 1, LINES do
+        local fs = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        fs:SetPoint("TOPLEFT", 8, -8 - (i - 1) * 14); fs:SetWidth(234); fs:SetJustifyH("LEFT"); fs:SetWordWrap(false)
+        f.lines[i] = fs
+    end
+    f:SetScript("OnHide", function() tick(false) end)
+    -- End run (F223): the first click asks, a second within 3 s ends the run and starts a new one waiting for its pull
+    local function onEnd(self)
+        local r = TR.EndClick()
+        self:SetText(r == "confirm" and L["Click again to end"] or L["End run"])
+        if r == "confirm" and _G.C_Timer and _G.C_Timer.After then _G.C_Timer.After(3, function() self:SetText(L["End run"]) end) end
+    end
+    local T = ns.Theme
+    local eb = T and T.Button and T.Button(f, L["End run"], 110, onEnd, false, 18)
+    if not eb then eb = _G.CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); eb:SetSize(110, 18); eb:SetText(L["End run"]); eb:SetScript("OnClick", onEnd) end
+    eb:SetPoint("BOTTOMRIGHT", -8, 6)
+    f.endBtn = eb
+    -- F046: the /roll session's buttons. Announce is only ever sent from this click (Rolls.AnnounceClick is blocked while chat is locked)
+    f.rollBtns = {}
+    local function rb(label, w, x, fn)
+        local b = T and T.Button and T.Button(f, label, w, function() local R = ns.Rolls; if R then fn(R) end TR.Refresh() end, false, 18)
+        if not b then b = _G.CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); b:SetSize(w, 18); b:SetText(label); b:SetScript("OnClick", function() local R = ns.Rolls; if R then fn(R) end TR.Refresh() end) end
+        b.x = x; b:SetPoint("BOTTOMLEFT", x, 6 + 22); b:Hide()
+        f.rollBtns[#f.rollBtns + 1] = b
+    end
+    rb(L["Close"], 50, 8, function(R) R.Close() end)
+    rb(L["Announce"], 70, 62, function(R) R.AnnounceClick() end)
+    rb(L["Re-roll tied"], 90, 136, function(R) R.RerollTied() end)
+    f.cardBtns = {} -- F106: assignment line buttons (BossCards.MAX_LINES)
+    local function onCard(self)
+        local r = self.row
+        if not r then return end
+        local ok, why = r.click()
+        if not ok and why then pcall(print, "|cffF0B938TorporSim:|r " .. why) end
+    end
+    for i = 1, (ns.BossCards and ns.BossCards.MAX_LINES or 8) do
+        local cb = T and T.Button and T.Button(f, "", 234, onCard, false, 16)
+        if not cb then cb = _G.CreateFrame("Button", nil, f, "UIPanelButtonTemplate"); cb:SetSize(234, 16); cb:SetScript("OnClick", onCard) end
+        cb:Hide(); f.cardBtns[i] = cb
+    end
+    f.bar = makeBar(f)
+    if ns.RaidPrep and ns.RaidPrep.Attach then pcall(ns.RaidPrep.Attach, f) end -- F196: the raid prep strip rides above this window
+    TR.graphic = f.bar ~= nil
+    frame = f
+    TR.frame = f
+    return f
+end
+
+function TR.Show(force)
+    if not force and (not run or (run.hidden and run.hidden == run.t0)) then return end
+    if not _G.CreateFrame then return end
+    if not frame and inCombat() then pendingShow = true; return end
+    if not frame then make() end
+    frame:Show(); paint()
+    tick(run and not allDead(run))
+end
+function TR.StopClock() tick(false) end
+
+function TR.Hide()
+    if run then run.hidden = run.t0 end
+    if frame then frame:Hide() end
+end
+
+function TR.Toggle()
+    if frame and frame:IsShown() then return TR.Hide() end
+    if not run then run = TR.Enter() end
+    if run then run.hidden = nil end
+    TR.Show(true) -- outside an instance: "No active run" and the last run
+end
+
+-- repaint, at most every half second (bag/gear/plan events come in bursts)
+local due
+function TR.Refresh()
+    if not frame or not frame:IsShown() then return end
+    local T = _G.C_Timer
+    if not (T and T.After) then return paint() end
+    if due then return end
+    due = true
+    T.After(0.5, function() due = false; paint() end)
+end
+
+---------------------------------------------------------------- end-of-run card
+local card, cardRec, pendingCard
+local CARD_LINES = 12
+
+-- a run's card record -> TorporSimCharDB.runs (newest first, last KEEP; a resumed run replaces its own card), then shown.
+-- Runs without a kill leave no card.
+function TR.EndRun(r)
+    if type(r) ~= "table" or not r.zone or type(r.kills) ~= "table" or not next(r.kills) then return nil end
+    local bosses = TR.Bosses(r.zone, r.kills)
+    local dead, miss, seen, ups = 0, {}, {}, {}
+    for _, b in ipairs(bosses) do
+        if b.killed then dead = dead + 1 end
+        for _, it in ipairs(b.items) do if it.wanted and not seen[it.id] then seen[it.id] = true; miss[#miss + 1] = it.id end end
+    end
+    for i, u in ipairs(r.ups or {}) do ups[i] = { link = u.link, who = u.who, pct = u.pct } end
+    local rec = { t0 = r.t0, zone = r.zone, name = zoneName(r.zone), secs = math.max(0, (r.finished or now()) - (r.start or r.t0 or 0)), -- from the first pull
+        dead = dead, total = #bosses, ups = ups, miss = miss }
+    rec.start, rec.splits, rec.wipes = r.start or r.t0, r.splits, r.wipes
+    rec.partial, rec.outside, rec.copy, rec.leaderPull = r.partial, r.outside, r.copy, r.leaderPull
+    rec.needWon, rec.needLost, rec.trash = r.needWon, r.needLost, r.trash
+    if r.finished and r.dungeon and not r.partial and (r.trash or 0) > 0 then -- the dungeon's trash total is learned, never shipped
+        local ts = pdb().trashSeen
+        if type(ts) ~= "table" then ts = {}; pdb().trashSeen = ts end
+        local k = instOf(r.zone)
+        if (ts[k] or 0) < r.trash then ts[k] = r.trash end
+    end
+    local RL = ns.Rolls and ns.Rolls.RunLoot -- your loot rolls: { won, passed, greedValue, text } (Rolls.lua; the card shows the text)
+    if RL then local ok, x = pcall(RL, r.t0); rec.loot = ok and x or nil end
+    if rec.dead == rec.total and timerOn() then -- cleared: medal against par, and the best splits (yours; the guild's come with the par)
+        local el = math.max(0, (r.finished or now()) - (r.start or r.t0 or now()))
+        local par = parOf(r.zone)
+        rec.clock = el
+        if par and tonumber(par.par) then rec.par, rec.tier, rec.pct = tonumber(par.par), TR.Tier(el, tonumber(par.par)), math.floor(el / tonumber(par.par) * 100 + 0.5) end
+        local b, guild = bestOf(r.zone)
+        rec.record = not r.partial and guild and b.total and el < b.total or nil
+        local mine = char().best
+        if type(mine) ~= "table" then mine = {}; char().best = mine end
+        local id = instOf(r.zone)
+        if not r.partial and (not mine[id] or el < (mine[id].total or math.huge)) then -- a partial run is never a best
+            local sp = {}
+            for _, x in ipairs(r.splits or {}) do sp[x.boss] = x.t end
+            mine[id] = { total = el, splits = sp }
+        end
+    end
+    local AW, RC = ns.Awards, ns.RunCard
+    if AW and RC and RC.Enabled() then -- awards, models and the stored run: all under pcall, never block the plain card
+        pcall(function()
+            local MAP = ns.Panels and ns.Panels.MapIds or {}
+            rec.inst, rec.when, rec.kills = MAP[r.zone] or r.zone, r.finished or now(), r.kills
+            if AW.Clutch then AW.Clutch.Sample(r, now()) end
+            local ms, raid = AW.Snapshot(r)
+            local present = 0
+            for _, m in ipairs(ms) do if not m.away then present = present + 1 end end
+            rec.members, rec.raid, rec.size = ms, raid or nil, present
+            rec.podium, rec.place = AW.Podium(ms)
+            rec.guild = AW.IsGuildRun(ms, raid) or nil
+            rec.bossPods = r.bossPods
+            local C = ns.Raid and ns.Raid.Cds
+            if C and C.RunSummary then
+                local okc, cds = pcall(C.RunSummary, r.t0, r.finished or now()) -- cooldowns used this run (F212; Non-guild names)
+                if okc and #cds > 0 then rec.cds = cds end
+            end
+            rec.awards = AW.Compute(rec)
+            rec.banner = AW.Banner(rec)
+            if AW.Clutch then rec.clutch = r.clutch; AW.Clutch.Record(rec) end
+            RC.Store(rec)
+        end)
+    end
+    local c = char()
+    local runs = type(c.runs) == "table" and c.runs or {}
+    if type(runs[1]) == "table" and runs[1].t0 == r.t0 then runs[1] = rec else table.insert(runs, 1, rec) end
+    while #runs > KEEP do table.remove(runs) end
+    c.runs = runs
+    TR.ShowCard(1)
+    return rec
+end
+
+-- theme colour helpers (plain text when Theme.lua is not loaded, as in the unit tests)
+local function hex(c, t) local T = ns.Theme; return T and T.Hex and T.Hex(c, t) or tostring(t) end
+local function classHex(cls, t) local T = ns.Theme; return T and T.ClassColor and ("|cff" .. T.ClassColor(cls).hex .. tostring(t) .. "|r") or tostring(t) end
+local PODIUM_MEDAL = { "gold", "silver", "bronze" }
+-- one ranked podium entry {name, class, v} -> medal icon + class-coloured name, bright value (owner 2026-12-11: no plain "1. Ann 20K")
+function TR.PodEntry(i, x, size)
+    local short = ns.Awards and ns.Awards.Short or tostring
+    return TR.MedalIcon(PODIUM_MEDAL[i], size or 14) .. " " .. classHex(x.class, x.name or "?"), hex("white", short(x.v))
+end
+
+-- the card's text lines {text, r, g, b, kind, rich}; pure. kind: head, medal, good, status, muted, banner, pod, place, extra, miss;
+-- rich: the same text with theme colours (the painter draws it; text stays plain for the recap and the tests); pod lines carry
+-- {field, label, top 3} in [6]
+function TR.CardLines(rec)
+    local clock, bosses = TR.Clock(rec.secs), string.format("%d/%d", rec.dead or 0, rec.total or 0)
+    local cleared = rec.dead == rec.total
+    local out = { { string.format("%s  %s  %s", rec.name or "?", clock, bosses), 1, 0.82, 0, "head",
+            hex("gold", rec.name or "?") .. "    " .. hex("muted", L["Time"]) .. " " .. hex("white", clock) .. "    " .. hex("muted", L["Bosses"]) .. " " .. hex("white", bosses) },
+        { (cleared and L["Cleared"] or L["Left the instance"]) .. (rec.partial and (" - " .. L["partial run, never a best"]) or ""), 0.7, 0.7, 0.7, "status", cleared and not rec.partial and hex("green", L["Cleared"]) or nil } }
+    if #(rec.ups or {}) == 0 then out[#out + 1] = { L["No upgrades dropped for you"], 0.7, 0.7, 0.7, "muted" }
+    elseif rec.awards and #rec.awards > 0 then out[#out + 1] = { string.format(L["%d upgrades for you"], #rec.ups), 0.2, 1, 0.2, "good" }
+    else
+        out[#out + 1] = { L["Upgrades for you"], 1, 0.82, 0, "good" }
+        for _, u in ipairs(rec.ups) do
+            if #out >= CARD_LINES - 2 then break end
+            out[#out + 1] = { string.format("  %s  %s%s", u.link, u.who or "?", u.pct and string.format("  %+.1f%%", u.pct) or ""), 0.2, 1, 0.2, "good" }
+        end
+    end
+    local extra = {} -- run model 2 (F223): your Need rolls (Rolls.lua loot history) and the time spent outside after the pull
+    if (rec.needWon or 0) + (rec.needLost or 0) > 0 then extra[#extra + 1] = string.format(L["Need rolls: won %.0f, lost %.0f"], rec.needWon or 0, rec.needLost or 0) end
+    if (rec.outside or 0) > 0 then extra[#extra + 1] = string.format(L["%s outside"], TR.Clock(rec.outside)) end
+    if #extra > 0 then out[#out + 1] = { table.concat(extra, "  -  "), 0.7, 0.7, 0.7, "muted" } end
+    if rec.banner then table.insert(out, 2, { rec.banner, 1, 0.82, 0, "banner" }) end
+    if rec.clock then
+        local t = rec.tier and (TR.MedalIcon(rec.tier, 20) .. " " .. L[rec.tier:sub(1, 1):upper() .. rec.tier:sub(2)] .. " ") or ""
+        t = t .. TR.Clock(rec.clock) .. (rec.pct and string.format(L[" (%d%% of par)"], rec.pct) or "") .. ((rec.wipes or 0) > 0 and ("  " .. string.format(L["%d wipes"], rec.wipes)) or "")
+        table.insert(out, 2, { t, 1, 0.82, 0, "medal" })
+        if rec.record then table.insert(out, 3, { TR.RecordIcon(18) .. " " .. L["New guild record!"], 0.2, 1, 0.2, "good" }) end
+    end
+    local AW = ns.Awards
+    if AW and AW.PlaceText then
+        if rec.raid then -- the raid's top 3 per field (the card has models for the 3 award winners only)
+            for _, f in ipairs({ { "dmg", "Damage" }, { "heal", "Healing" } }) do
+                local l = rec.podium and rec.podium[f[1]]
+                if l then out[#out + 1] = { L[f[2]] .. ": " .. AW.TopText(l), 0.9, 0.9, 0.9, "pod", { f[1], L[f[2]], l } } end
+            end
+        end
+        local pl = AW.PlaceText(rec.place)
+        if pl then
+            local rich = hex("gold", L["Your placement"] .. ":") .. " " .. pl:gsub("^.-: ", ""):gsub("(#%d+)", function(r) return hex("gold", r) end)
+            out[#out + 1] = { pl, 1, 1, 1, "place", rich }
+        end
+        for _, l in ipairs(AW.CardExtra(rec)) do l[5] = "extra"; out[#out + 1] = l end
+    end
+    local miss = rec.miss or {}
+    if #miss == 0 then out[#out + 1] = { L["Nothing on your list is left here"], 0.7, 0.7, 0.7, "muted" }
+    else
+        local names = {}
+        for i, id in ipairs(miss) do
+            if i > 3 then names[#names + 1] = string.format(L["+%d more"], #miss - 3); break end
+            names[i] = ns.Panels and ns.Panels.GetItem and ns.Panels.GetItem(id) or ("item " .. id)
+        end
+        out[#out + 1] = { string.format(L["Still missing here: %s"], table.concat(names, ", ")), 1, 1, 1, "miss",
+            hex("muted", L["Still missing here:"]) .. " " .. hex("white", table.concat(names, ", ")) }
+    end
+    return out
+end
+
+-- one chat line (255 bytes max; links are never cut): "TorporSim: The Deadmines 23:15, 5/5 bosses. Upgrades: [x] (Bob)."
+function TR.Recap(rec)
+    local s = string.format(L["TorporSim: %s %s, %d/%d bosses."], rec.name or "?", TR.Clock(rec.secs), rec.dead or 0, rec.total or 0)
+    local first = true
+    local aw = ns.Awards and rec.awards and ns.Awards.Text(rec, 120) or ""
+    for _, u in ipairs(rec.ups or {}) do
+        local part = (first and (" " .. L["Upgrades:"] .. " ") or ", ") .. u.link .. " (" .. (u.who or "?") .. ")"
+        if #s + #part > 255 then break end
+        s, first = s .. part, false
+    end
+    if aw ~= "" and #s + #aw + 2 <= 255 then s = s .. " " .. aw .. "." end
+    return s
+end
+
+-- the title plaque of runcard_bg.tga (1024x512, stretched to the card): inner plate x 382-641, y 21-47 -> 148 px of the 600 px card
+TR.PLAQUE_W = 148
+function TR.TitleY(cardH) return -cardH * 34 / 512 end
+-- the largest font size (16 down to 9) at which `text` fits `w` on one line; measure(text, size) -> width. nil: too long, wrap it
+function TR.TitleSize(text, w, measure)
+    for s = 16, 9, -1 do if measure(text, s) <= w then return s end end
+end
+local function fitTitle(fs, text, cardH)
+    fs:SetFontObject("GameFontNormalLarge")
+    local path, _, flags = fs:GetFont()
+    local s
+    if type(path) == "string" then
+        fs:SetWidth(0) -- measure unbounded: with a set width GetStringWidth stops at it and every name would "fit"
+        s = TR.TitleSize(text, TR.PLAQUE_W, function(t, size)
+            fs:SetFont(path, size, flags or ""); fs:SetText(t)
+            return tonumber(fs.GetUnboundedStringWidth and fs:GetUnboundedStringWidth() or fs:GetStringWidth()) or 0
+        end)
+        fs:SetWidth(TR.PLAQUE_W)
+        fs:SetFont(path, s or 10, flags or "")
+    end
+    fs:SetWordWrap(not s) -- never cut: a name too long for one line at 9 px goes on two at 10 px
+    fs:SetText(text); fs:SetTextColor(1, 0.82, 0)
+    fs:ClearAllPoints(); fs:SetPoint("CENTER", fs:GetParent(), "TOP", 0, TR.TitleY(cardH))
+end
+
+-- the card's scale: at least 1.3 (owner 2026-12-11: "too small"), about 42 % of the screen's width on big screens, never taller
+-- than 85 % of the screen. sw, sh: UIParent's size; h: the card's unscaled height
+function TR.CardScale(sw, sh, h)
+    local k = math.max(1.3, (tonumber(sw) or 0) * 0.42 / 600)
+    if (tonumber(sh) or 0) > 0 and (tonumber(h) or 0) > 0 then k = math.min(k, sh * 0.85 / h) end
+    return k
+end
+
+-- a ranked column (run card and boss toast): gold heading, three rows of medal + class-coloured name and a bright value; pc.fill(label, top3)
+local function podColumn(parent, colW)
+    local pc = { f = _G.CreateFrame("Frame", nil, parent), rows = {} }
+    pc.f:SetSize(colW, 4 + 4 * 17)
+    -- the column's heading centred over its rows (owner, 4.19 screenshots: the raid-end headers sat off to the left)
+    pc.head = pc.f:CreateFontString(nil, "OVERLAY", "GameFontNormal"); pc.head:SetPoint("TOP", 0, 0); pc.head:SetWidth(colW); pc.head:SetJustifyH("CENTER"); pc.head:SetTextColor(0.94, 0.73, 0.22)
+    for r = 1, 3 do
+        local nm = pc.f:CreateFontString(nil, "OVERLAY", "GameFontHighlight"); nm:SetPoint("TOPLEFT", 4, -4 - r * 17); nm:SetWidth(colW - 70); nm:SetJustifyH("LEFT"); nm:SetWordWrap(false)
+        local v = pc.f:CreateFontString(nil, "OVERLAY", "GameFontHighlight"); v:SetPoint("TOPRIGHT", 0, -4 - r * 17); v:SetWidth(62); v:SetJustifyH("RIGHT")
+        pc.rows[r] = { nm, v }
+    end
+    function pc.fill(label, list)
+        pc.head:SetText(label)
+        for r = 1, 3 do
+            local x = list and list[r]
+            if x then local a, b = TR.PodEntry(r, x, 14); pc.rows[r][1]:SetText(a); pc.rows[r][2]:SetText(b); pc.rows[r][1]:Show(); pc.rows[r][2]:Show()
+            else pc.rows[r][1]:Hide(); pc.rows[r][2]:Hide() end
+        end
+        pc.f:Show()
+    end
+    return pc
+end
+local podCols, placeBar, infoBg = {}, nil, nil -- the card's podium columns, placement bar and info backdrop (one card per session)
+local CENTRED = { head = true, medal = true, status = true, banner = true }
+local function muted() local C = ns.Theme and ns.Theme.C; return C and C.muted or { 0.6, 0.63, 0.68 } end
+TR.FitTitle = fitTitle
+local function paintCard()
+    if not card or not cardRec then return end
+    local lines = TR.CardLines(cardRec)
+    local ban = cardRec.banner
+    card.ban:SetShown(ban and true or false); card.banTxt:SetText(ban or "")
+    local y, n = 62 + (ban and 64 or 0), 0 -- under the plaque (its bottom edge is 47/512 of the stretched art)
+    -- one text line under the last, centred in the card's 520 px text area (left-aligned when `left`)
+    local function put(text, c, font, step, left)
+        n = n + 1
+        local fs = card.lines[n]
+        if not fs then fs = card:CreateFontString(nil, "OVERLAY", "GameFontHighlight"); fs:SetWordWrap(false); card.lines[n] = fs end
+        fs:SetFontObject(font or "GameFontHighlight"); fs:SetWidth(520); fs:SetJustifyH(left and "LEFT" or "CENTER")
+        fs:ClearAllPoints(); fs:SetPoint("TOP", card, "TOP", 0, -y)
+        fs:SetText(text); fs:SetTextColor(c[1], c[2], c[3]); fs:Show()
+        y = y + step
+        return fs
+    end
+    local pods, rest, quiet = {}, {}, {}
+    for _, l in ipairs(lines) do
+        local k = l[5]
+        if CENTRED[k] then
+            if not (k == "banner" and ban) then
+                put(l[6] or l[1], k == "status" and muted() or { l[2], l[3], l[4] }, k == "head" and "GameFontHighlightLarge" or "GameFontHighlight", k == "head" and 22 or 17)
+            end
+        elseif k == "pod" then pods[#pods + 1] = l[6]
+        elseif k == "muted" then quiet[#quiet + 1] = l
+        else rest[#rest + 1] = l end
+    end
+    -- Damage | Healing: gold heading, three ranked rows (medal, class-coloured name, bright value) per column
+    for i = 1, 2 do local pc = podCols[i]; if pc then pc.f:Hide() end end
+    if #pods > 0 then
+        y = y + 6
+        local colW = 220
+        for i, p in ipairs(pods) do
+            local pc = podCols[i]
+            if not pc then pc = podColumn(card, colW); podCols[i] = pc end
+            pc.f:ClearAllPoints(); pc.f:SetPoint("TOP", card, "TOP", #pods == 1 and 0 or (i == 1 and -(colW / 2 + 10) or (colW / 2 + 10)), -y)
+            pc.fill(p[2], p[3])
+        end
+        y = y + 4 + 4 * 17 + 6
+    end
+    -- your placement on a gold-tinted bar; the loot line with its icon; upgrades and what is still missing
+    if not placeBar then placeBar = card:CreateTexture(nil, "ARTWORK"); placeBar:SetColorTexture(0.94, 0.73, 0.22, 0.14) end
+    placeBar:Hide()
+    for _, l in ipairs(rest) do
+        if l[5] == "place" then
+            placeBar:ClearAllPoints(); placeBar:SetSize(460, 20); placeBar:SetPoint("TOP", card, "TOP", 0, -(y - 3)); placeBar:Show()
+            put(l[6] or l[1], { 1, 1, 1 }, "GameFontHighlight", 22)
+        elseif l[5] == "extra" then put("|T" .. MEDIA .. "award_lootgoblin.tga:16|t " .. l[1], { l[2], l[3], l[4] }, "GameFontHighlight", 19)
+        else put(l[6] or l[1], { l[2], l[3], l[4] }, "GameFontHighlight", 17) end
+    end
+    for _, l in ipairs(quiet) do put(l[1], muted(), "GameFontHighlightSmall", 14) end
+    for i = n + 1, #card.lines do card.lines[i]:Hide() end
+    -- a dark plate behind the info block: readable over the art's bright light rays
+    if not infoBg then infoBg = card:CreateTexture(nil, "BORDER"); infoBg:SetColorTexture(0.05, 0.05, 0.07, 0.55) end
+    local y0 = 56 + (ban and 64 or 0)
+    infoBg:ClearAllPoints(); infoBg:SetSize(500, y - y0 + 4); infoBg:SetPoint("TOP", card, "TOP", 0, -y0)
+    local top = y + 6
+    local extra = 0
+    if ns.Awards and ns.Awards.Paint then
+        local on = ns.RunCard and ns.RunCard.Enabled()
+        local ok, h = pcall(ns.Awards.Paint, card, on and cardRec or {}, top)
+        extra = ok and tonumber(h) or 0
+    end
+    local h = math.max(320, top + extra + 60)
+    card:SetHeight(h)
+    local P = _G.UIParent
+    card:SetScale(TR.CardScale(P and P.GetWidth and P:GetWidth(), P and P.GetHeight and P:GetHeight(), h))
+    fitTitle(card.title, cardRec.name or "?", h)
+end
+
+-- a theme button (Theme.lua's flat button) or, without Theme, the Blizzard one
+local function cardButton(f, label, w, onClick, primary)
+    local T = ns.Theme
+    if T and T.Button then return T.Button(f, label, w, onClick, primary, 24) end
+    local b = _G.CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+    b:SetSize(w, 22); b:SetText(label); b:SetScript("OnClick", onClick)
+    return b
+end
+
+local function makeCard()
+    local f = _G.CreateFrame("Frame", "TorporSimRunCard", _G.UIParent)
+    f:SetSize(600, 320); f:SetPoint("CENTER", 0, 40); f:SetMovable(true); f:EnableMouse(true); f:SetClampedToScreen(true)
+    f:RegisterForDrag("LeftButton"); f:SetScript("OnDragStart", f.StartMoving); f:SetScript("OnDragStop", f.StopMovingOrSizing)
+    f.bg = f:CreateTexture(nil, "BACKGROUND"); f.bg:SetAllPoints(f); f.bg:SetTexture(MEDIA .. "runcard_bg.tga") -- 2:1 art, stretched to the card
+    -- title on the gold plaque at the top centre of the art (fitTitle sizes and places it)
+    f.title = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    f.title:SetWidth(TR.PLAQUE_W); f.title:SetJustifyH("CENTER")
+    f.ban = f:CreateTexture(nil, "ARTWORK"); f.ban:SetTexture(MEDIA .. "banner.tga"); f.ban:SetSize(256, 64); f.ban:SetPoint("TOP", f, "TOP", 0, -40)
+    f.banTxt = f:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    f.banTxt:SetPoint("CENTER", f.ban, "CENTER", 0, 2); f.banTxt:SetWidth(170); f.banTxt:SetTextColor(1, 0.9, 0.5)
+    f:SetScript("OnMouseUp", function(self, btn) if btn == "RightButton" then self:Hide() end end)
+    f.lines = {}
+    local b = cardButton(f, L["Recap to chat"], 130, Guard("Tracker.Recap", function()
+        local t = cardRec and TR.Recap(cardRec)
+        -- opens the chat edit box with the line; the player presses Enter (the addon never sends chat)
+        if t and _G.ChatFrame_OpenChat then _G.ChatFrame_OpenChat(t) end
+    end), true)
+    b:SetPoint("BOTTOMLEFT", 40, 30)
+    local x = cardButton(f, L["Close"], 80, function() f:Hide() end)
+    x:SetPoint("BOTTOMRIGHT", -40, 30)
+    card = f
+    TR.card = f
+    return f
+end
+
+function TR.CardRec() return cardRec end
+
+-- show card `i` (1 = newest) of TorporSimCharDB.runs; in combat it waits for PLAYER_REGEN_ENABLED
+function TR.ShowCard(i)
+    local runs = char().runs
+    local rec = type(runs) == "table" and runs[tonumber(i) or 1]
+    if type(rec) ~= "table" then return nil end
+    cardRec = rec
+    if not _G.CreateFrame then return rec end
+    if inCombat() then pendingCard = true; return rec end
+    if not card then makeCard() end
+    paintCard(); card:Show()
+    return rec
+end
+
+---------------------------------------------------------------- boss podium toast (top 3 damage / healing of the fight, text only, 8 s)
+local toast
+function TR.ToastLines(p)
+    local AW, out = ns.Awards, { p.boss or "?" }
+    if p.dmg then out[#out + 1] = L["Damage"] .. ": " .. AW.TopText(p.dmg) end
+    if p.heal then out[#out + 1] = L["Healing"] .. ": " .. AW.TopText(p.heal) end
+    return out
+end
+-- the toast (owner 2026-12-11: bigger, with hierarchy): the boss in a gold heading, then Damage | Healing as ranked columns
+local function showToast(p)
+    if not _G.CreateFrame or inCombat() then return end
+    local colW = 250 -- owner (4.19 screenshots): bigger, nothing cut: 560 x 140 with a 20 px heading
+    if not toast then
+        toast = _G.CreateFrame("Frame", "TorporSimBossToast", _G.UIParent, _G.BackdropTemplateMixin and "BackdropTemplate" or nil)
+        toast:SetSize(2 * colW + 60, 140); toast:SetPoint("TOP", 0, -120); toast:SetFrameStrata("HIGH")
+        local T = ns.Theme
+        if T and T.Backdrop and toast.SetBackdrop then T.Backdrop(toast, { 0.05, 0.05, 0.07, 0.88 }, T.C.gold)
+        else toast.bg = toast:CreateTexture(nil, "BACKGROUND"); toast.bg:SetAllPoints(); toast.bg:SetColorTexture(0, 0, 0, 0.75) end
+        toast.title = T and T.Heading and T.Heading(toast, "", 20) or toast:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+        toast.title:SetPoint("TOP", 0, -12); toast.title:SetWidth(2 * colW + 20); toast.title:SetJustifyH("CENTER"); toast.title:SetWordWrap(false)
+        toast.cols = { podColumn(toast, colW), podColumn(toast, colW) }
+    end
+    toast.title:SetText(p.boss or "?")
+    local list = {}
+    if p.dmg then list[#list + 1] = { L["Damage"], p.dmg } end
+    if p.heal then list[#list + 1] = { L["Healing"], p.heal } end
+    for i, pc in ipairs(toast.cols) do
+        local l = list[i]
+        pc.f:ClearAllPoints(); pc.f:SetPoint("TOP", toast, "TOP", #list == 1 and 0 or (i == 1 and -(colW / 2 + 10) or (colW / 2 + 10)), -44)
+        if l then pc.fill(l[1], l[2]) else pc.f:Hide() end
+    end
+    toast.n = (toast.n or 0) + 1
+    local n = toast.n
+    toast:Show()
+    if _G.C_Timer and _G.C_Timer.After then _G.C_Timer.After(8, function() if toast.n == n then toast:Hide() end end) end
+end
+-- read the podium of the boss just killed (out of combat: the meter's numbers are readable then); kept on the run (40 max),
+-- added to the stored card when the boss was the last one; the toast only while the run goes on (the full card shows at the end)
+function TR.BossPod()
+    local r = run
+    if not r or not r.podFor or not ns.Awards then return nil end
+    local boss = r.podFor
+    r.podFor = nil
+    local ok, p = pcall(ns.Awards.BossPodium, boss)
+    if ok and p then
+        r.bossPods = r.bossPods or {}
+        if #r.bossPods < 40 then r.bossPods[#r.bossPods + 1] = p end
+    end
+    if r.finished then -- the card was made at the kill: its podium, placement and awards again with readable numbers
+        local rec = char().runs and char().runs[1]
+        if type(rec) == "table" and rec.t0 == r.t0 and rec.when == r.finished and rec.members then
+            rec.bossPods = r.bossPods
+            local C = ns.Raid and ns.Raid.Cds
+            if C and C.RunSummary then
+                local okc, cds = pcall(C.RunSummary, r.t0, r.finished or now()) -- cooldowns used this run (F212; Non-guild names)
+                if okc and #cds > 0 then rec.cds = cds end
+            end
+            pcall(ns.Awards.Remeter, rec)
+            if rec.when and ns.RunCard and ns.RunCard.Enabled() then pcall(ns.RunCard.Store, rec) end
+        end
+    elseif ok and p then pcall(showToast, p) end
+    return ok and p or nil
+end
+
+---------------------------------------------------------------- F226: follow the leader's pull (party lane kind "L", Comm.lua)
+-- Opt-in (runFollowLeader), timing only. The leader sends "p;<GUID>;<instance>;<first pull, server time>" once per pull and
+-- "r;<GUID>" on a reset; Comm.SendGroup holds it through combat/lockdown and sends it once after.
+local AHEAD, OLD = 5, 4 * 3600
+local function followOn() local S = ns.Settings; return S and S.Get and S.Get("runFollowLeader") == true or false end
+local function skew() local s = pc(_G.GetServerTime); return s and (s - now()) or 0 end
+function TR.Share(body)
+    local C = ns.Comm
+    if not (followOn() and pc(_G.UnitIsGroupLeader, "player") and pc(_G.UnitGUID, "player") and C and C.SendGroup) then return nil end
+    return C.SendGroup("L", body)
+end
+function TR.SharePull()
+    if not (run and run.start) then return nil end
+    return TR.Share(string.format("p;%s;%s;%.0f", tostring(pc(_G.UnitGUID, "player")), tostring(instOf(run.zone)), run.start + skew()))
+end
+-- a member takes the leader's pull only from the current leader whose GUID is the sender's, for this instance, before the first
+-- kill and only if earlier than its own; up to AHEAD s in the future is now, further ahead or older than OLD is ignored
+function TR.OnLeaderMsg(sender, body, _, guid)
+    if not followOn() or type(body) ~= "string" then return nil end
+    local k, lg, rest = body:match("^([pr]);([^;]+);?(.*)$")
+    local C = ns.Comm
+    if not k or lg ~= guid or not (C and C.IsLeader and C.IsLeader(sender)) then return nil end
+    if k == "r" then return TR.Reset(nil, true) end
+    local inst, srv = rest:match("^([^;]+);(%d+)$")
+    local at, t = tonumber(srv), now()
+    if not at then return nil end
+    at = at - skew()
+    if at > t + AHEAD or at < t - OLD then return nil end
+    at = math.min(at, t)
+    if not run or run.finished or next(run.kills) or tostring(instOf(run.zone)) ~= inst then return nil end
+    if run.start and run.start <= at then return nil end
+    run.start, run.leaderPull = at, true
+    TR.Refresh()
+    return run
+end
+-- John (runs.pull): the live run's pull and whether its clock follows the leader
+function TR.PullStatus()
+    return { on = followOn(), start = run and run.start or nil, leader = run and run.leaderPull or false, inst = run and instOf(run.zone) or nil }
+end
+
+---------------------------------------------------------------- F267: Nova Instance Tracker reset notices (receive only)
+-- Nova's addon prefix "NIT" on the group lane. We never send one. Accepted only from the current leader on our own realm; a sender that
+-- fits no group unit is still accepted (Forever addons send a full name no unit API hands back). It ends the kept run like a reset seen
+-- locally and never gives an hour entry back. The payload decoder is a seam: TR.NovaDecoder(payload) -> { kind = "reset", instance = name }
+-- | nil. The wire format and the LibSerialize/LibDeflate decode are not in the specs, so none is installed: no decoder, no action.
+local NOVA_LANE = { PARTY = true, RAID = true, INSTANCE_CHAT = true }
+local nova = { count = 0 }
+local function novaOn() local S = ns.Settings; return S and S.Get and S.Get("novaReset") == true or false end
+local function novaRealmOk(sender)
+    local realm = sender:match("^[^-]+%-(.+)$")
+    if not realm then return false end
+    local mine = pc(_G.GetNormalizedRealmName)
+    if type(mine) ~= "string" or mine == "" then return true end -- own realm unreadable: cannot refuse
+    return (realm:gsub("[%s'%-]", ""):lower()) == (mine:gsub("[%s'%-]", ""):lower())
+end
+-- the sender is the group leader by name, for a full name no unit API hands back: find the leader unit, compare its name (Forever:
+-- UnitName gives the first name, the surname rides in the realm slot). An unreadable leader name refuses.
+local function novaIsLeaderName(sender)
+    if not pc(_G.IsInGroup) then return false end
+    local base = sender:match("^([^-]+)"):lower()
+    local raid = pc(_G.IsInRaid) and true or false
+    local n = tonumber(pc(_G.GetNumGroupMembers)) or 0
+    local units = { "player" }
+    for i = 1, raid and math.min(n, 40) or math.min(n, 4) do units[#units + 1] = (raid and "raid" or "party") .. i end
+    for _, u in ipairs(units) do
+        if pc(_G.UnitIsGroupLeader, u) == true then
+            local first, sur = pc(_G.UnitFullName or _G.UnitName, u)
+            if type(first) ~= "string" or first == "" then return false end
+            first = first:lower()
+            if base == first then return true end
+            return type(sur) == "string" and sur ~= "" and base == first .. " " .. sur:lower()
+        end
+    end
+    return false
+end
+function TR.OnNova(prefix, payload, channel, sender)
+    if prefix ~= "NIT" or not novaOn() or type(channel) ~= "string" then return nil end
+    local sec = _G.issecretvalue
+    if sec and sec(channel) then return nil end
+    if not NOVA_LANE[channel] then return nil end
+    if type(payload) ~= "string" or type(sender) ~= "string" or sender == "" or (sec and (sec(payload) or sec(sender))) then return nil end
+    local me = ns.IsMe or function(n) local u = pc(_G.UnitName, "player"); return type(u) == "string" and n:match("^[^-]+") == u end
+    if me(sender) then return nil end
+    local C = ns.Comm
+    local unit = C and C.UnitOf and C.UnitOf(sender)
+    if unit then
+        if not (C.IsLeader and C.IsLeader(sender)) then return nil end
+    elseif not (novaRealmOk(sender) and novaIsLeaderName(sender)) then return nil end -- unit-less full name: own realm and the leader's name
+    if type(TR.NovaDecoder) ~= "function" then return nil end
+    local ok, r = pcall(TR.NovaDecoder, payload)
+    if not (ok and type(r) == "table" and r.kind == "reset") then return nil end
+    local mine = run and zoneName(run.zone)
+    if type(r.instance) == "string" and type(mine) == "string" and r.instance:lower() ~= mine:lower() then return nil end
+    nova.count, nova.at, nova.instance = nova.count + 1, now(), type(r.instance) == "string" and r.instance or nil
+    TR.Reset(nova.instance, true)
+    return true
+end
+-- John (runs.nova): is the notice accepted, and the last one received this session
+function TR.NovaStatus() return { on = novaOn(), count = nova.count, at = nova.at, instance = nova.instance } end
+
+---------------------------------------------------------------- events
+local ev, inside
+function TR.NovaListen()
+    if not novaOn() then return nil end
+    local c = _G.C_ChatInfo
+    if c and c.RegisterAddonMessagePrefix then pcall(c.RegisterAddonMessagePrefix, "NIT")
+    elseif _G.RegisterAddonMessagePrefix then pcall(_G.RegisterAddonMessagePrefix, "NIT") end
+    if ev then pcall(ev.RegisterEvent, ev, "CHAT_MSG_ADDON") end
+    return true
+end
+-- who left / went offline / went AFK during the run (cheap, pcall); also polled every 10 s inside
+local poll
+local watchedAt
+-- the boss-defeated state of the live run: killed now, defeated earlier (30 min memory) or alive; for the window and the John tool
+function TR.Defeated()
+    if not run then return { bosses = {}, trash = 0 } end
+    local out = {}
+    for _, b in ipairs(TR.Bosses(run.zone, run.kills)) do
+        out[#out + 1] = { name = b.name, state = b.killed and "killed" or (b.earlier and "earlier" or "alive") }
+    end
+    local ts = pdb().trashSeen
+    local learned = type(ts) == "table" and ts[instOf(run.zone)] or nil
+    local m = char().defeated and char().defeated[run.zone]
+    return { zone = zoneName(run.zone), bosses = out, trash = run.trash or 0, learned = learned, memory = run.earlier and true or false,
+        ttl = m and math.max(0, DEFEATED_TTL - (now() - (m.at or 0))) or nil }
+end
+
+function TR.Watch()
+    if not (run and not run.finished and ns.Awards and ns.Awards.Watch) or watchedAt == now() then return end
+    watchedAt = now()
+    pcall(ns.Awards.Watch, run)
+end
+function TR.SetInside(on)
+    if on and not poll and _G.C_Timer and _G.C_Timer.NewTicker then poll = _G.C_Timer.NewTicker(10, GW("Tracker", function() TR.Watch() end))
+    elseif not on and poll then pcall(poll.Cancel, poll); poll = nil end
+    if inside == on or not ev then inside = on; return end
+    inside = on
+    for _, e in ipairs(INNER) do if on then pcall(ev.RegisterEvent, ev, e) else pcall(ev.UnregisterEvent, ev, e) end end
+    if not on and frame then frame:Hide() end
+end
+
+function TR.OnEvent(e, a1, a2, a3, a4, a5)
+    if e == "CHAT_MSG_ADDON" then TR.OnNova(a1, a2, a3, a4)
+    elseif e == "PLAYER_ENTERING_WORLD" then TR.Enter(a1); TR.NovaListen()
+    elseif e == "ZONE_CHANGED_NEW_AREA" then TR.Enter()
+    elseif e == "ENCOUNTER_END" then
+        if a5 == 1 then killed(a2) elseif a5 == 0 and run and not run.finished then run.wipes = (run.wipes or 0) + 1 end
+    elseif e == "BOSS_KILL" then killed(a2)
+    elseif e == "CHAT_MSG_COMBAT_HOSTILE_DEATH" then local sp, name = scanFmt(a1, DEATH); killed(sp and name)
+    elseif e == "PLAYER_REGEN_DISABLED" then if run and not run.start and not run.finished then run.start = now(); TR.SharePull() end
+    elseif e == "CHAT_MSG_COMBAT_FRIENDLY_DEATH" then TR.Died(a1)
+    elseif e == "PARTY_KILL" then TR.PartyKill(a1, a2)
+    elseif e == "CHAT_MSG_LOOT" then TR.Loot(a1)
+    elseif e == "GROUP_ROSTER_UPDATE" or e == "UNIT_CONNECTION" or e == "PLAYER_FLAGS_CHANGED" then TR.Watch()
+    elseif e == "PLAYER_REGEN_ENABLED" then
+        if pendingShow then pendingShow = false; TR.Show() end
+        if run and run.podFor then TR.BossPod() end
+        if pendingCard and cardRec then pendingCard = false; if not card then makeCard() end; paintCard(); card:Show() end
+    end
+end
+
+if _G.CreateFrame then
+    ev = _G.CreateFrame("Frame")
+    for _, e in ipairs({ "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA", "PLAYER_REGEN_ENABLED" }) do ev:RegisterEvent(e) end
+    ev:SetScript("OnEvent", GW("Tracker", function(_, e, a1, a2, a3, a4, a5) TR.OnEvent(e, NS(a1), NS(a2), NS(a3), NS(a4), NS(a5)) end))
+end
+if ns.On then for _, e in ipairs({ "PLAN", "OWNED", "GEAR" }) do ns.On(e, TR.Refresh) end end

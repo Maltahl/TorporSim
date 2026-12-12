@@ -1,0 +1,12 @@
+<Bindings>
+    <Binding name="CLICK TorporSimPetKey:LeftButton" header="TORPORSIM" category="ADDONS"/>
+    <Binding name="CLICK TorporSimPetDismiss:LeftButton" category="ADDONS"/>
+	<Binding name="TORPORSIM_POST_NEXT">
+		TorporSim_PostNext()
+	</Binding>
+  <Binding name="TORPORSIM_AFK" header="TORPORSIM" category="ADDONS">TorporSim.Session.AfkToggle()</Binding>
+  <Binding name="TORPORSIM_AFKPOST" category="ADDONS">TorporSim.Session.BindingPost()</Binding>
+	<Binding name="TORPORSIM_CANCEL_NEXT" header="TORPORSIM">
+		TorporSim_CancelNext()
+	</Binding>
+</Bindings>

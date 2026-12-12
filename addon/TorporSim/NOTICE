@@ -1,0 +1,185 @@
+TorporSim - World of Warcraft addon for wowsim.torpor.dk
+Copyright (C) 2026 the TorporSim authors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License (file LICENSE) for more details.
+
+Third-party material
+====================
+
+OneForAll by Smoergi (GPL-3.0-or-later) - Data.lua, Attune.lua
+  Copyright (C) 2026 Smoergi. OneForAll is free software: you can redistribute it and/or modify it under the terms of the GNU
+  General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option)
+  any later version. It is distributed WITHOUT ANY WARRANTY (see LICENSE).
+  Data derived from OneForAll by Smoergi (GPL-3.0-or-later), modified. tools/addon-data.mjs reads, at build time, OneForAll's
+  - Data/QuestRewards.lua: quest names, levels and min levels and their reward items. Data.lua's level of a quest reward
+    without a level requirement is its quest's min level, and its source text "Quest: name (lvl N)".
+  - Data/Dungeons/*.lua: per dungeon the bosses in encounter order, their names and npc ids, their loot (joined to the item
+    table's items) and dungeon quest rewards. Data.lua's ns.Instances boss order and the "Dungeon - Boss" source texts.
+    Lines OneForAll marks as taken from the addon "Dungeon Journal" (licence not stated) are skipped.
+    Since 4.20 (OneForAll 6.14.0, tools/raid-loot.mjs) also the boss loot of the Forever raids Barrow Deeps, Hyjal Summit and
+    Onyxia's Lair. Their item stats come from the wowsims Forever db (MIT), not from OneForAll.
+  - Attune.lua (copied by hand): the quest ids, quest names and key item ids of the attunement and key chains from
+    Data/RaidAttunements.lua, Data/DungeonKeys.lua, Data/Dungeons/*.lua and Data/QuestPins.lua.
+  - Favor.lua and Books.lua read (through the guild data addon TorporSim_Guild, built by tools/build-favor-pack.mjs, owner
+    approved 2026-12-09): Data/FavorCrates.lua (Merchant's Favor per Waylaid Crate and the bundles that fill it),
+    Data/Professions/*.lua (which recipes are sold for Merchant's Favor; OneForAll's extract of ProfessionDB / LibProfessionDB
+    by Pimptasty, MIT License, Copyright (c) 2026 Pimptasty) and Data.lua FLT.BOOKS (the 40 Library Books: item, turn-in
+    quest, set, zone, coordinates, notes).
+  - Guild data (TorporSim_Guild, built by tools/build-guild-addon.mjs from tools/build-ofa-pack.mjs; owner OK 2026-12-09):
+    the dungeon key chains of Data/DungeonKeys.lua (key items, the dungeons they open, steps with their quest, objective,
+    pick-up and turn-in lines and summary), the boss and trash drop chances of Data/DungeonDropChance.lua (Classic chances
+    via foreverchanges.pro, Forever-measured ones from Wowhead Forever boss pages) and the checked quest start points of
+    Map.lua's QUEST_START_MAPS. Data only; none of OneForAll's Lua structure is copied.
+  - Disenchant.lua (written by hand, 2026-12-09): what disenchanting gives by quality, item level and armor / weapon, with chances
+    and counts, from Data/Disenchant.lua (OneForAll's own estimate from the Classic chances). The item-level brackets match
+    the WoW Forever client's ItemDisenchantLoot table (wago.tools, build 1.60.1.71309).
+  Not used: OneForAll's code, art, textures, maps (Data/DungeonMaps.lua and Assets/Maps: Forever Simple World Map, used by
+  OneForAll under a private agreement) and other texts.
+  OneForAll's quest data is generated from QuestieDB Forever, derived from Questie (https://github.com/Questie/questiedb,
+  https://github.com/Questie/Questie), GNU General Public License v3.0. Its dungeon facts (boss names, npc ids, loot) come
+  from Wowhead Forever, wowtbc.gg, foreverchanges.pro and the WoW Forever client (see OneForAll's DUNGEON_DATA_SOURCES.txt).
+  World of Warcraft content is the copyright of Blizzard Entertainment.
+  UX inspired by OneForAll as well: per-character tab visibility and order, lazily built tabs, window scale, the small
+  dungeon run tracker, the gear value tooltip line, the characters overview (ideas only, no code).
+
+Forever AI Companion by Lucas Menares (MIT, https://github.com/lucasmenares/forever-ai-companion) - John.lua
+  Idea only: answers come back into the game through LoadOnDemand "inbox" addons that an outside program writes and the addon loads
+  (C_AddOns.LoadAddOn on the next unused one). No code was taken.
+
+Efficient Games, EG Link output (github.com/JIVESCORP/eg-link-output-wowf), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+    - Floors.lua: boss spots marked src:eg-link-ccby4. "Data from Efficient Games (https://efficient.games), licensed under CC BY 4.0."
+      Changed: the median pull position per encounter, converted by us from world yards to map picture coordinates (guild build only).
+
+WoW Forever Route Contributors, dungeon route & map pin reference (MIT License, Copyright (c) 2026 WoW Forever Route Contributors)
+    - Floors.lua: floor names, pin types and location notes on dungeon route steps (guild build only).
+    MIT License
+
+    Copyright (c) 2026 WoW Forever Route Contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+QuestieDB (GPL-3.0) - Zones.lua
+  Zones.lua is generated by tools/zones-lua.mjs from site/data/zones.json. Zone level ranges (20th-80th percentile of quest
+  levels), Forever zones, quest -> zone and dungeon -> zone: QuestieDB (GPL-3.0; https://github.com/Questie/QuestieDB), read
+  from the installed addon. Names, continents, factions and Alliance hubs of the classic zones are game facts. Where.lua's
+  zone ranking is a port of the site's own whereToQuest (site/guild/zones.js).
+  Way.lua's W.FM (each zone's Alliance flight master and its position, for "Add to plan" travel) comes from the guild's
+  travel pack (aggro-guild/server/data/ai-packs/travel.json), generated from QuestieDB, GPL-3.0.
+
+QuestieDB (GPL-3.0) and CMaNGOS classic-db (GPL-3.0) - MapData.lua
+  MapData.lua is generated by tools/build-map-town.mjs. Mailboxes, spirit healers and service NPCs (flight masters,
+  innkeepers, bankers, auctioneers, stable masters, repairers, trainers, a few vendor kinds) with their positions and faction:
+  QuestieDB Forever (GPL-3.0; https://github.com/Questie/QuestieDB), read from the installed addon. Fishing base skill per
+  zone: CMaNGOS classic-db skill_fishing_base_level (GPL-3.0; https://github.com/cmangos/classic-db), classic values. Zone
+  names: wago.tools AreaTable (Blizzard game data). Clean-room spec: naowh-map-and-town.md (no NaowhForever code or data).
+
+Cinzel (SIL Open Font License 1.1) - Fonts/Cinzel-Bold.ttf
+  Copyright 2020 The Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel). From the google/fonts repository
+  (ofl/cinzel/Cinzel[wght].ttf), instanced to a static weight 700 for the game client (a Modified Version under the OFL; the
+  Reserved Font Name rules do not apply as the name Cinzel is not reserved). Licence text: Fonts/OFL.txt. Used for headings,
+  as on aggro.torpor.dk.
+
+WarlordsForever (look only) - Theme.lua, UI.lua
+  The dark flat window with a left page list and live counts follows the look of the WarlordsForever addon. No code, art or
+  other assets of WarlordsForever are used (it carries no licence).
+
+wowsims-forever (MIT) - Data.lua
+  Data.lua (item stats, slots, levels, item sets, item sources and the instance boss lists) is generated by
+  tools/addon-data.mjs from the wowsims-forever item database (via site/data/*.json).
+
+  MIT License
+  Copyright (c) 2022 wowsims team
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation
+  files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy,
+  modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+  The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+  Software.
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+  WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+  COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+  ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+MythicSim Forever.lua / WoWSims Exporter (MIT) - Export.lua
+  Copyright (c) 2026 Sage Stainsby (MythicSim)
+  The item link parsing, slot order, Scourge -> Undead fix and the talent readers in Export.lua are adapted from MythicSim's
+  Forever.lua (MIT), which follows the WoWSims Exporter, Copyright (c) 2022 General Wrex (MIT). The MIT permission notice
+  above applies to those parts.
+
+Way.lua - attunement step texts and coordinates
+  Written by the TorporSim authors from game knowledge; no third-party guide, database or addon data copied. Waypoints use the
+  game's built-in map pin; when the pin is not available it calls TomTom's AddWaypoint if TomTom is installed (interop only, no
+  TomTom code included).
+
+OneForAll plugin API (interop only) - Plugin.lua
+  Plugin.lua calls OneForAll's public plugin API (the global OneForAll_API, version 1, documented in OneForAll's API.md) to add
+  TorporSim pages and an info bar element to the OneForAll window when OneForAll is installed. No OneForAll code, data, art or
+  texts are copied for this, and none of its private tables or saved variables are read.
+
+AtlasLoot Classic - not included
+  AtlasLootClassic ships the GPL-2.0 text without an "or any later version" grant, so it is not compatible with
+  GPL-3.0-or-later. The drop chances and the AtlasLoot-only boss entries that the website's data has are left out of
+  Data.lua (tools/addon-data.mjs keeps only the wowsims-derived fields).
+
+OneForAll by Smoergi (GPL-3.0-or-later) - TalentData.lua, TalentSpellIDs.lua
+  Portions from OneForAll, Copyright (C) 2026 Smoergi, GPL-3.0-or-later. TalentData.lua and TalentSpellIDs.lua are
+  OneForAll's files of the same names (talent layouts per class: tree, row, column, max ranks, name, prerequisite; and the
+  talent spell ids), copied unchanged except for a header that puts them in TorporSim's ns.TalentData table. Talents.lua
+  reads them to draw the talent grids; no other OneForAll code is used for the Talents page.
+  OneForAll's talent layout data comes from talentsforever.com exports, licensed CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/); credit: talentsforever.com. The spell ids were read from the WoW Forever
+  client by OneForAll's /ofa talentdump.
+
+Olympus Guild addon (MIT) - Codec.lua, Comm.lua, Consent.lua, Ed25519.lua, Crypto.lua (SHA-256 only)
+  https://github.com/dnl-gentile/olympus-addon
+  Copyright (c) 2026 Olympus addon contributors
+  Ed25519.lua is Olympus/Ed25519.lua with a changed header, namespace line and test hooks. Codec.lua, Comm.lua and Consent.lua are
+  rewritten for TorporSim after Olympus's wire codec, send queue/handlers/version hello and first-open consent page (guild lane only).
+  Crypto.lua's SHA-256 is adapted from Olympus/Sign.lua. No Olympus art is used.
+
+  MIT License
+
+  Copyright (c) 2026 Olympus addon contributors
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
+  (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge,
+  publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do
+  so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+  MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE
+  FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+  WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+ForeverJournal (MIT; author Ugge Zen, v2.7.0) - Journey.lua reads its FJ_Char.events (read-only, data import only) for the guild site journey; no ForeverJournal code is copied.
+TweetNaCl (public domain; Bernstein, van Gastel, Janssen, Lange, Schwabe, Smetsers) - the curve arithmetic ported in Ed25519.lua.
+RFC 8032 (Ed25519), RFC 8439 (ChaCha20), RFC 2104 / FIPS 198-1 (HMAC), FIPS 180-4 (SHA-2): Crypto.lua and Ed25519.lua follow these
+specifications; their test vectors are in tests/crypto_test.lua.
+
+Crafts.lua (Crafts and Prof. levelling pages)
+  Written by the TorporSim authors. The page layout follows ideas from Forever Craft Assistant (CurseForge project 1788158,
+  MIT License per its CurseForge page); no code, text, data or art of it is copied. Recipe, rank-fee and trainer data is not in
+  this addon: it comes from the guild-only TorporSim_Guild (Crafts.lua there), built by tools/build-guild-addon.mjs from
+  OneForAll by Smoergi (GPL-3.0-or-later), WhatsTraining by Sveng (MIT) and CMaNGOS classic-db (GPL-3.0; only which reagents a
+  vendor sells). Legacy talent names and per-rank values are game facts; the C_Traits reading is our own code.
