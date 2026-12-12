@@ -113,11 +113,36 @@ function T.test_use_blizzard_beside_and_off()
     eq(ah2:GetAlpha(), 1); eq(f2:IsShown(), false, "off: the game's AH only")
 end
 
-function T.test_tsm_loaded_falls_back_to_beside()
+-- 4.20.1: TSM loaded (prices) is not TSM's AH window showing. Its window up (the game's AH pushed off screen): ours beside it, this
+-- visit only; the game's AH back on screen (TSM's default-UI button, or its AH UI off): ours takes over.
+function T.test_tsm_window_has_the_ah_ours_beside_then_takes_over()
     local ns, ah, f = setup({ tsm = true })
     open(ah)
-    eq(ah:GetAlpha(), 1, "TSM owns the AH: no takeover"); eq(f:IsShown(), true, "ours beside")
+    ah:SetScale(0.001) -- TSM's own AH window is up
+    W.Advance(1, 0.1)
+    eq(ah:GetAlpha(), 1, "TSM's window has the AH: no takeover"); eq(f:IsShown(), true, "ours beside")
     eq(ns.Swap.UseBlizzard("ah"), true, "this visit only")
+    assert(ns.Swap.Reason("ah"):find("TradeSkillMaster", 1, true), "Settings > Windows says why")
+    ah:SetScale(1) -- TSM's default-UI button
+    W.Advance(1, 0.1)
+    eq(ah:GetAlpha(), 0, "ours takes over"); eq(ns.Swap.Reason("ah"), nil)
+end
+-- release review 4.20.1: the stand-aside poll (every W.POLL s) must not reopen ours once the player closed it this visit
+function T.test_tsm_window_has_the_ah_closed_beside_stays_closed()
+    local ns, ah, f = setup({ tsm = true })
+    open(ah)
+    ah:SetScale(0.001)
+    W.Advance(1, 0.1)
+    eq(f:IsShown(), true, "ours beside")
+    f:Hide()
+    W.Advance(2, 0.1)
+    eq(f:IsShown(), false, "closed by the player: the poll leaves it closed")
+end
+function T.test_tsm_loaded_default_ui_ours_takes_over()
+    local ns, ah = setup({ tsm = true })
+    open(ah)
+    W.Advance(1, 0.1)
+    eq(ah:GetAlpha(), 0, "TSM loaded for prices only: ours")
 end
 
 function T.test_post_warning_confirms_our_pending_post()

@@ -478,7 +478,8 @@ function P.club(o)
 end
 -- combat-log paths on this client: which events a frame may register, the combat log readers, the damage meter's and the death
 -- recap's real shapes (best after a fight). Death recap keeps spell/amount only (a PvP killer is a player: no names).
-local COMBAT_EVENTS = { "COMBAT_LOG_EVENT_UNFILTERED", "COMBAT_LOG_EVENT", "UNIT_COMBAT", "UNIT_HEALTH", "PLAYER_DEAD", "COMBAT_TEXT_UPDATE",
+-- No COMBAT_LOG_EVENT(_UNFILTERED): callback-only on Forever, a RegisterEvent probe is ADDON_ACTION_FORBIDDEN (Blizzard's popup).
+local COMBAT_EVENTS = { "UNIT_COMBAT", "UNIT_HEALTH", "PLAYER_DEAD", "COMBAT_TEXT_UPDATE",
     "DAMAGE_METER_COMBAT_SESSION_UPDATED", "DAMAGE_METER_CURRENT_SESSION_UPDATED", "DAMAGE_METER_RESET", "PLAYER_REGEN_DISABLED" }
 function P.combat(o)
     o.events, o.readers = {}, {}

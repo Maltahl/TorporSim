@@ -724,14 +724,15 @@ function C.Mount(v)
         if C.shown then -- one view in the chat's place: Groups and Players step aside
             local GC = ns.GuildChat
             if v.gmode and GC and GC.SetGroups then GC.SetGroups(false) end
-            if v.players then v.players = false; v.sel = nil; if v.plist then v.plist.show(false) end; if v.hint then v.hint:Hide() end; if v.playersB then v.playersB:SetText("Players") end end
+            if v.players then v.players = false; v.psel = nil; if v.plist then v.plist.show(false) end; if v.hint then v.hint:Hide() end; if v.playersB then v.playersB:SetText("Players") end end
         end
         C.Paint()
     end, false, 18)
     if v.gOn then v.appB:SetPoint("TOPRIGHT", v.gOn, "TOPLEFT", -6, 0) else v.appB:SetPoint("TOPLEFT", v.body, "TOPLEFT", 0, 0) end -- clear of the Groups heading
     v.appB.tip = "Players who applied to your group listing (TorporSim cards), best score first"
     local panel = _G.CreateFrame("Frame", nil, v.body)
-    panel:SetPoint("TOPLEFT", v.body, "TOPLEFT", 0, -22); panel:SetPoint("BOTTOMRIGHT", v.body, "BOTTOMRIGHT", -230, 0)
+    local GC = ns.GuildChat -- 4.20.1: between the channel rail and the roster
+    panel:SetPoint("TOPLEFT", v.body, "TOPLEFT", GC and GC.RAILW and (GC.RAILW + 8) or 0, -22); if v.rcol then panel:SetPoint("BOTTOMRIGHT", v.rcol, "BOTTOMLEFT", -10, 0) else panel:SetPoint("BOTTOMRIGHT", v.body, "BOTTOMRIGHT", -((GC and GC.ROSTERW or 220) + 10), 0) end
     v.appPanel, v.appRows = panel, {}
     v.appHelp = T.Text(panel, "", T.C.muted); v.appHelp:SetPoint("BOTTOMLEFT", 4, 4)
     v.leadSlots = T.Text(panel, "", T.C.gold); v.leadSlots:SetPoint("TOPLEFT", 4, -2) -- F415: Tank 0/1, Heal 1/1, DPS 2/3

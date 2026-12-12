@@ -48,22 +48,28 @@ function GC.Clean(m)
     return s
 end
 local function short(n) n = type(NS(n)) == "string" and n or ""; return (n:gsub("%-.*$", "")) end
+-- a sender as "First Surname": Forever chat sends "First-Surname" (the surname must stay: "Bo" may be another player); a realm goes
+local function fullName(n) n = type(NS(n)) == "string" and n or ""; return ns.FullName and ns.FullName(n) or short(n) end
 
 -- merge lines {t, n (name), m (text), c = "g"|"o"} into list, oldest first; a line with the same name and text within DUP seconds of
 -- one already there is the same message (client history vs. recorded event). Returns how many were added.
 function GC.Merge(list, lines)
     local seen = {}
-    for _, l in ipairs(list) do local k = l.c .. "\0" .. l.n .. "\0" .. l.m; seen[k] = seen[k] or {}; table.insert(seen[k], l.t) end
+    -- bucketed by first name: lines saved before 4.20.1 have "First", newer ones "First Surname". Two names are the same sender when
+    -- equal, or when one has no surname (an old line); "Bo Stone" and "Bo Hill" saying "gz" together stay two lines.
+    local function first(n) return (tostring(n):lower():match("^[^%s%-]+") or "") end
+    local function same(a, b) a, b = tostring(a):lower(), tostring(b):lower(); return a == b or not a:find(" ", 1, true) or not b:find(" ", 1, true) end
+    for _, l in ipairs(list) do local k = l.c .. "\0" .. first(l.n) .. "\0" .. l.m; seen[k] = seen[k] or {}; table.insert(seen[k], l) end
     local added = 0
     for _, x in ipairs(lines) do
-        local m, n, t = GC.Clean(x.m), short(x.n), tonumber(x.t)
+        local m, n, t = GC.Clean(x.m), fullName(x.n), tonumber(x.t)
         if m and n ~= "" and t then
-            local k = (x.c or "g") .. "\0" .. n .. "\0" .. m
+            local k = (x.c or "g") .. "\0" .. first(n) .. "\0" .. m
             local dup = false
-            for _, t0 in ipairs(seen[k] or {}) do if math.abs(t0 - t) <= DUP then dup = true; break end end
+            for _, p in ipairs(seen[k] or {}) do if math.abs(p.t - t) <= DUP and same(p.n, n) then dup = true; break end end
             if not dup then
                 list[#list + 1] = { t = t, n = n, m = m, c = x.c or "g" }
-                seen[k] = seen[k] or {}; table.insert(seen[k], t); added = added + 1
+                seen[k] = seen[k] or {}; table.insert(seen[k], list[#list]); added = added + 1
             end
         end
     end
@@ -101,7 +107,7 @@ local function wkeep() local S = ns.Settings; return not (S and S.Get and S.Get(
 local function flat(s) return (tostring(s):gsub("[\t\r\n]", " ")) end
 -- a name on our own realm is the same conversation with or without "-Realm"; other realms keep their suffix
 function GC.WKey(name)
-    local n = tostring(name):lower()
+    local n = tostring(name):lower():gsub(" ", "-") -- "First Surname" (roster) and "First-Surname" (chat) are one conversation
     local f = _G.GetNormalizedRealmName or _G.GetRealmName
     local realm = type(f) == "function" and pc(f)
     if type(realm) == "string" and realm ~= "" then
@@ -278,7 +284,8 @@ function GC.WClear()
     wsession = {}
     if type(_G.TorporSimCharDB) == "table" and type(_G.TorporSimCharDB.chat) == "table" then _G.TorporSimCharDB.chat.w = {} end
     GC.PadClear()
-    if GC.view then GC.view.sel = "guild"; if GC.view.input then GC.view.input:SetText("") end end
+    local v = GC.view
+    if v and type(v.sel) == "string" and v.sel:find("^w:") then v.sel = "guild"; if v.input then v.input:SetText("") end end
     if GC.changed then GC.changed() end
 end
 -- open conversations, most recent first: { key, name, last, closed = false }
@@ -300,7 +307,7 @@ end
 function GC.CloseWhisper(key)
     local c = GC.WStore()[key]
     if c then c.closed = true end
-    if GC.view and GC.view.sel == key then
+    if GC.view and GC.view.sel == "w:" .. tostring(key) then
         GC.PadClear(); GC.view.sel = "guild"
         if GC.view.input then GC.view.input:SetText("") end
     end
@@ -352,7 +359,7 @@ function GC.PadSend()
     if not pad.cur then return nil, "empty" end
     if locked() then return nil, "locked" end
     if pad.ct == "WHISPER" and (type(pad.target) ~= "string" or pad.target == "") then return nil, "failed" end
-    if type(_G.SendChatMessage) ~= "function" or not pcall(_G.SendChatMessage, pad.cur, pad.ct or "GUILD", nil, pad.target) then return nil, "failed" end
+    if not GC.SendChat(pad.cur, pad.ct or "GUILD", pad.target) then return nil, "failed" end
     pad.cur = table.remove(pad.q, 1)
     return pad.cur
 end
@@ -468,6 +475,183 @@ function GC.WFormat(r, t)
     return string.format("|cff808080[%s]|r |cffff80ff%s:|r %s", stamp, esc(who), safe(r.text))
 end
 
+---------------------------------------------------------------- 4.20.1: the channel rail, per-channel lines, unread, levels, the send target
+-- One page: the rail lists Guild, Officer (when readable), Party/Raid, Say, every whisper conversation and the joined numbered channels.
+-- Guild/Officer read this file's store, whispers this file's whisper store, everything else the chat bridge's conversations (Chat.lua,
+-- kept by ChatHistory.lua). View keys: "guild", "officer", "party", "raid", "say", "ch:<name>", "w:<whisper key>" (the prefix keeps a
+-- player named "Raid" apart from the Raid channel). Clean-room: built from the owner's screenshots and spec only.
+local SHOW = 500 -- lines drawn per channel (older ones stay in the store)
+GC.SHOW = SHOW
+local GREEN, OFFC, PINK = { 0.25, 1, 0.25 }, { 0.25, 0.75, 0.25 }, { 1, 0.5, 1 }
+local function nkey(n)
+    if type(n) ~= "string" or n == "" then return nil end
+    local k = ns.NameKey and ns.NameKey(n)
+    return k or n:lower()
+end
+local function kindLines(key)
+    local want, out = key == "officer" and "o" or "g", {}
+    for _, l in ipairs(GC.Lines()) do if (l.c or "g") == want then out[#out + 1] = l end end
+    return out
+end
+-- the client's state the rail needs: in guild/group/raid, officer, joined channels { [key] = number } and { [key] = { num, name } }
+function GC.Ctx()
+    local C = ns.Chat
+    local ctx = C and C.Context and C.Context() or { inGuild = pc(_G.IsInGuild) and true or false, inGroup = pc(_G.IsInGroup) and true or false,
+        inRaid = pc(_G.IsInRaid) and true or false, channels = {} }
+    ctx.joined = C and C.ReadChannels and C.ReadChannels() or {}
+    return ctx
+end
+function GC.Unread(key)
+    if key:find("^w:") then return GC.unread and GC.unread[key:sub(3)] or 0 end
+    local c = ns.Chat and ns.Chat.Conv and ns.Chat.Conv(key)
+    return c and tonumber(c.unread) or 0
+end
+function GC.MarkRead(key)
+    if type(key) ~= "string" then return end
+    if key:find("^w:") then if GC.unread then GC.unread[key:sub(3)] = nil end return end
+    local c = ns.Chat and ns.Chat.Conv and ns.Chat.Conv(key)
+    if c then c.unread, c.mention = 0, 0 end
+end
+-- -> { { key, label, num?, unread, whisper? } } in rail order
+function GC.Rail(ctx)
+    local out = {}
+    local function add(key, label, num) out[#out + 1] = { key = key, label = label, num = num, unread = GC.Unread(key), whisper = key:find("^w:") and true or nil } end
+    if ctx.inGuild then
+        add("guild", L["Guild"])
+        if ctx.officer == true or (ctx.officer == nil and #kindLines("officer") > 0) then add("officer", L["Officer"]) end
+    end
+    if ctx.inRaid then add("raid", L["Raid"]) elseif ctx.inGroup then add("party", L["Party"]) end
+    add("say", L["Say"])
+    for _, w in ipairs(GC.Tabs()) do -- Forever: "First-Surname" reads "First Surname"; a same-realm "Name-Realm" reads "Name"
+        local nm = w.key:find("-", 1, true) and tostring(w.name) or short(w.name)
+        add("w:" .. w.key, (nm:gsub("%-", " ")))
+    end
+    local ch = {}
+    for key, j in pairs(ctx.joined or {}) do ch[#ch + 1] = { key = key, num = j.num, name = j.name } end
+    table.sort(ch, function(a, b) return a.num < b.num end)
+    local C = ns.Chat
+    for _, j in ipairs(ch) do add(j.key, C and C.ChannelLabel and C.ChannelLabel(j.name) or j.name, j.num) end
+    return out
+end
+-- where the input sends for a view key: chat type + target, or nil when that channel cannot take a line now (never a fallback)
+local FIXED = { guild = "GUILD", officer = "OFFICER", say = "SAY", party = "PARTY", raid = "RAID" }
+function GC.SendTarget(key, ctx)
+    if type(key) ~= "string" then return nil end
+    if key:find("^w:") then local c = GC.WStore()[key:sub(3)]; if c then return "WHISPER", (tostring(c.name):gsub(" ", "-")) end return nil end -- Forever: First-Surname
+    if key:find("^ch:") then local n = ctx.channels and ctx.channels[key]; if n then return "CHANNEL", n end return nil end
+    local ct = FIXED[key]
+    if (ct == "GUILD" or ct == "OFFICER") and not ctx.inGuild then return nil end
+    if ct == "OFFICER" and ctx.officer == false then return nil end
+    if ct == "PARTY" and not ctx.inGroup then return nil end
+    if ct == "RAID" and not ctx.inRaid then return nil end
+    return ct
+end
+-- level: the guild roster, then the chat's cache (friends list), then the who / LFG cache; nil when unknown
+function GC.LevelOf(name, levels)
+    local k = nkey(name)
+    if not k then return nil end
+    local l = levels and levels[k]
+    local C = ns.Chat
+    if not l and C and C.Level then l = C.Level(name) or C.Level(k) end
+    local F = ns.LFG
+    if not l and F and type(F.levels) == "table" then l = F.levels[k] end
+    l = tonumber(l)
+    return l and l > 0 and l or nil
+end
+-- the guild's message of the day: once per new text, at the time it was first seen (TorporSimDB.guildMotd; session only when not kept)
+-- keyed by guild name (alts in other guilds keep their own); one record per guild
+local motdSession = {}
+local function motdStore()
+    local db = _G.TorporSimDB
+    if not (keep() and type(db) == "table") then return motdSession end
+    if type(db.guildMotd) ~= "table" or db.guildMotd.m then db.guildMotd = {} end
+    return db.guildMotd
+end
+local function guildName() local g = pc(_G.GetGuildInfo, "player"); return type(g) == "string" and g ~= "" and g or nil end -- nil: not known yet
+function GC.Motd()
+    local g = guildName()
+    local r = g and motdStore()[g]
+    return type(r) == "table" and type(r.m) == "string" and tonumber(r.t) and r or nil
+end
+function GC.NoteMotd(text, t)
+    local m = GC.Clean(text)
+    if not m then return end
+    local g = guildName()
+    if not g then return end
+    local cur = GC.Motd()
+    if cur and cur.m == m then return end
+    motdStore()[g] = { t = tonumber(t) or now(), m = m }
+end
+-- the newest n records of a view key, oldest first, in the chat bridge's record shape (ChatView.Render draws them).
+-- who = { level = { [name key] = level }, class = { [name key] = class } } from the roster.
+function GC.Records(key, who, n)
+    who, n = who or {}, n or SHOW
+    local C, out = ns.Chat, {}
+    if not who.level then who = GC.Who() end
+    local function speech(t, author, body, colour, mine)
+        local k = nkey(author)
+        return { time = t, kind = "speech", author = author, body = body, text = body, target = tostring(author):gsub(" ", "-"), ltype = "player", colour = colour, mine = mine,
+            class = (k and who.class and who.class[k]) or (C and C.Class and C.Class(author)) or nil, level = GC.LevelOf(author, who.level) }
+    end
+    if key == "guild" or key == "officer" then
+        local l = kindLines(key)
+        for i = math.max(1, #l - n + 1), #l do out[#out + 1] = speech(l[i].t, l[i].n, l[i].m, key == "guild" and GREEN or OFFC) end
+        local m = key == "guild" and GC.Motd()
+        if m then
+            local at = #out + 1
+            for i, r in ipairs(out) do if r.time > m.t then at = i; break end end
+            table.insert(out, at, { time = m.t, kind = "line", text = string.format(L["Guild Message of the Day: \"%s\""], m.m), body = "", colour = GREEN })
+        end
+    elseif key:find("^w:") then
+        local me = pc(_G.UnitName, "player") or L["You"]
+        for _, r in ipairs(GC.WLoad(key:sub(3), n)) do out[#out + 1] = speech(r.t, r.mine and me or r.author, safe(r.text), PINK, r.mine) end
+    else
+        local c = C and C.Conv and C.Conv(key)
+        local h = c and c.history or {}
+        for i = math.max(1, #h - n + 1), #h do
+            local r = h[i]
+            if not r.secret and r.kind == "speech" and not r.level then -- a copy with the level filled in; the bridge's record stays as it is
+                local x = {}
+                for k2, v2 in pairs(r) do x[k2] = v2 end
+                x.level = GC.LevelOf(r.author, who.level)
+                r = x
+            end
+            out[#out + 1] = r
+        end
+    end
+    return out
+end
+-- the roster as lookups { level = {}, class = {} } by name key (offline members too)
+function GC.Who()
+    local who = { level = {}, class = {} }
+    for _, m in ipairs((GC.Roster(true))) do
+        local k = nkey(m.full)
+        if k then who.level[k], who.class[k] = m.level, m.class end
+        local s = nkey(m.name)
+        if s and not who.level[s] then who.level[s], who.class[s] = m.level, m.class end
+    end
+    return who
+end
+-- records -> { { text, r, g, b } } for the message frame: icon, HH:MM, (level), name, text; a day line before each new day
+function GC.RenderLines(recs)
+    local V = ns.ChatView
+    if V and V.Render then return V.Render(recs, { layout = "line", hour24 = true, dayFirst = true, iconSize = 14 }) end
+    local out, d = {}, (_G.date or os.date)
+    for _, r in ipairs(recs) do
+        local c = r.colour or {}
+        out[#out + 1] = { text = d("%H:%M", r.time) .. " " .. (r.kind == "speech" and (tostring(r.author) .. ": " .. tostring(r.body)) or tostring(r.text)), r = c[1], g = c[2], b = c[3] }
+    end
+    return out
+end
+-- one send through the client's chat API (C_ChatInfo first, the old global as a fallback); only ever from the player's Enter
+local function sendChat(msg, ct, tgt)
+    local C = _G.C_ChatInfo
+    local f = (type(C) == "table" and type(C.SendChatMessage) == "function" and C.SendChatMessage) or _G.SendChatMessage
+    if type(f) ~= "function" then return false end
+    return (pcall(f, msg, ct, nil, tgt))
+end
+GC.SendChat = sendChat
+
 ---------------------------------------------------------------- events
 function GC.OnEvent(e, msg, author)
     if e == "CHAT_MSG_GUILD" and ns.Service then pcall(ns.Service.Offer, author, msg) end -- F086: live guild lines only
@@ -477,27 +661,64 @@ function GC.OnEvent(e, msg, author)
         local mine = e == "CHAT_MSG_WHISPER_INFORM"
         if GC.WRecord(author, msg, mine) then
             local v, key = GC.view, GC.WKey(author)
-            if not (v and v.sel == key) and not mine then GC.unread = GC.unread or {}; GC.unread[key] = (GC.unread[key] or 0) + 1 end
+            if not (v and v.sel == "w:" .. key and v.pane and v.pane:IsVisible()) and not mine then GC.unread = GC.unread or {}; GC.unread[key] = (GC.unread[key] or 0) + 1 end
             if GC.changed then GC.changed() end
         end
     elseif e == "PLAYER_LOGOUT" then pcall(GC.WPack)
+    elseif e == "PLAYER_REGEN_ENABLED" then if GC.view and GC.view.keysOff then GC.Keys() end
     elseif e == "CLUB_MESSAGE_HISTORY_RECEIVED" or e == "INITIAL_CLUBS_LOADED" then GC.Pull()
-    elseif e == "GUILD_ROSTER_UPDATE" or e == "GUILD_MOTD" then if GC.rosterChanged then GC.rosterChanged() end end
+    elseif e == "GUILD_ROSTER_UPDATE" or e == "GUILD_MOTD" then
+        if e == "GUILD_MOTD" then GC.NoteMotd(msg) else GC.NoteMotd(pc(_G.GetGuildRosterMOTD)) end -- the name may arrive after the MOTD event
+        if GC.rosterChanged then GC.rosterChanged() end
+    end
+end
+-- Chat.lua calls this for every new line of any conversation. At most every 0.3 s while the page is open: the rail's unread counts,
+-- and the lines only when the selected channel got one (no roster scan here: that follows GUILD_ROSTER_UPDATE)
+function GC.OnRecord(c)
+    local v = GC.view
+    if not (v and v.pane and v.pane:IsVisible() and v.railList) then return end
+    if type(c) == "table" and c.key == v.sel then v.linesDirty = true end
+    local function run()
+        v.wait = false
+        if not v.pane:IsVisible() then return end
+        GC.Light()
+    end
+    local after = _G.C_Timer and _G.C_Timer.After
+    if not after then return run() end
+    if v.wait then return end
+    v.wait = true
+    if not pcall(after, 0.3, run) then v.wait = false end
 end
 local ef = _G.CreateFrame and _G.CreateFrame("Frame")
 if ef then
-    for _, e in ipairs({ "CHAT_MSG_GUILD", "CHAT_MSG_OFFICER", "CLUB_MESSAGE_HISTORY_RECEIVED", "INITIAL_CLUBS_LOADED", "GUILD_ROSTER_UPDATE", "GUILD_MOTD", "CHAT_MSG_WHISPER", "CHAT_MSG_WHISPER_INFORM", "PLAYER_LOGOUT" }) do
+    for _, e in ipairs({ "CHAT_MSG_GUILD", "CHAT_MSG_OFFICER", "CLUB_MESSAGE_HISTORY_RECEIVED", "INITIAL_CLUBS_LOADED", "GUILD_ROSTER_UPDATE", "GUILD_MOTD", "CHAT_MSG_WHISPER", "CHAT_MSG_WHISPER_INFORM", "PLAYER_LOGOUT", "PLAYER_REGEN_ENABLED" }) do
         pcall(ef.RegisterEvent, ef, e)
     end
     ef:SetScript("OnEvent", (ns.Guard or function(_, f) return f end)("guildchat", function(_, e, ...) GC.OnEvent(e, ...) end))
 end
 
 ---------------------------------------------------------------- the page
-local ROSTERW, ROWH = 220, 20
+-- left: the channel rail; centre: the selected channel's lines and the input; right: the guild roster (two-line rows)
+local RAILW, ROSTERW, ROSTERW_S, ROWH, RROWH, RAILH = 160, 250, 200, 20, 30, 22 -- ROSTERW_S: the roster in a narrow window
+GC.RAILW, GC.ROSTERW = RAILW, ROSTERW
+local function classIcon(tex, class)
+    local tc = _G.CLASS_ICON_TCOORDS and class and _G.CLASS_ICON_TCOORDS[class]
+    if tc then tex.tex:SetTexture("Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes"); tex.tex:SetTexCoord(tc[1], tc[2], tc[3], tc[4]); tex:Show()
+    else tex:Hide() end
+end
+-- the chat's place goes back to the chat (a rail click from Groups / Games / Players / Applicants)
+local function chatMode(v)
+    if v.gmode then GC.SetGroups(false) end
+    if v.games then GC.ShowGames(false) end
+    if v.players then v.players = false; v.psel = nil; if v.plist then v.plist.show(false) end; if v.hint then v.hint:Hide() end end
+    local LC = ns.LFGCards
+    if LC and LC.shown then LC.shown = false; pcall(LC.Paint) end
+end
 local function build(pane)
     local T, P = ns.Theme, ns.Panels
-    local v = { off = false, open = false }
+    local v = { off = false, open = false, pane = pane }
     GC.view = v
+    local X0 = RAILW + 8 -- where the chat column starts
     -- top strip: message of the day, guild information behind "Info"
     v.motd = T.Text(pane, "", T.C.gold); v.motd:SetPoint("TOPLEFT", 0, -4); v.motd:SetPoint("RIGHT", pane, "RIGHT", -196, 0)
     v.motd:SetJustifyH("LEFT"); v.motd:SetJustifyV("TOP")
@@ -524,14 +745,55 @@ local function build(pane)
     v.openChat:SetPoint("TOPRIGHT", -262, -2); v.openChat:Hide()
     v.openChat.tip = L["Open the guild conversation in TorporSim Chat"]
     v.body = _G.CreateFrame("Frame", nil, pane); v.body:SetPoint("BOTTOMRIGHT", 0, 0)
-    -- right: roster
-    v.count = T.Text(v.body, "", T.C.gold); v.count:SetPoint("TOPLEFT", v.body, "TOPRIGHT", -ROSTERW, -2)
-    v.offB = T.Button(v.body, "Show offline", 84, function() v.off = not v.off; v.list.scrollTo(0); GC.Refresh() end, false, 18)
-    v.offB:SetPoint("TOPRIGHT", v.body, "TOPRIGHT", 0, 0)
-    v.rbox = _G.CreateFrame("Frame", nil, v.body); v.rbox:SetPoint("TOPLEFT", v.body, "TOPRIGHT", -ROSTERW, -22); v.rbox:SetPoint("BOTTOMRIGHT", 0, 0)
-    v.list = P.NewList(v.rbox, "TorporSimGuildChatRoster", 10, ROWH, function(p)
-        local r = T.Row(p, ROWH)
-        r.name:SetWidth(92); r.val:SetWidth(22)
+    -- left: the channel rail (click: show that channel and send there; right-click a whisper: close it)
+    v.rail = _G.CreateFrame("Frame", nil, v.body)
+    v.rail:SetPoint("TOPLEFT", 0, 0); v.rail:SetPoint("BOTTOMLEFT", 0, 0); v.rail:SetWidth(RAILW)
+    local rbg = T.Fill(v.rail, { 0, 0, 0, 0.3 }, "BACKGROUND"); rbg:SetAllPoints()
+    v.railHead = T.Text(v.rail, L["CHANNELS"], T.C.muted); v.railHead:SetPoint("TOPLEFT", 8, -5)
+    v.railRows = {}
+    v.railList = P.NewList(v.rail, "TorporSimGuildChatRail", 10, RAILH, function(p)
+        local r = T.Row(p, RAILH)
+        r.icon:Hide()
+        r.name:ClearAllPoints(); r.name:SetPoint("LEFT", 8, 0); r.name:SetPoint("RIGHT", r.val, "LEFT", -2, 0); r.name:SetWidth(0)
+        r.val:SetWidth(24)
+        r.mark = T.Fill(r, T.C.gold, "ARTWORK"); r.mark:SetPoint("TOPLEFT"); r.mark:SetPoint("BOTTOMLEFT"); r.mark:SetWidth(2); r.mark:Hide()
+        r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        r:SetScript("OnClick", function(self, btn)
+            local e = self.e
+            if not e then return end
+            if btn == "RightButton" then if e.whisper then GC.CloseWhisper(e.key:sub(3)) end return end
+            GC.Select(e.key)
+        end)
+        return r
+    end, function(r, i)
+        local e = v.railRows[i]
+        r.e = e
+        local on = e.key == v.sel
+        r.bg:SetShown(on); r.mark:SetShown(on)
+        local num = e.num and ("|cff808080" .. string.format("%.0f", e.num) .. "|r  ") or ""
+        r.name:SetText(num .. e.label); T.SetColor(r.name, on and T.C.gold or e.whisper and PINK or T.C.text)
+        r.val:SetText(e.unread > 0 and (e.unread > 99 and "99+" or string.format("%.0f", e.unread)) or "")
+        r.tip = { e.num and (string.format("%.0f. ", e.num) .. e.label) or e.label,
+            e.whisper and L["Click: show and whisper here - right-click: close (the history stays)"] or L["Click: show this channel and type here"] }
+    end, 0, -20, RAILW).fill(18, 26)
+    v.clr = T.Button(v.rail, "Clear whispers", RAILW - 12, function()
+        local r = GC.WClearClick()
+        v.clr:SetText(r == "armed" and "Click again" or "Clear whispers"); GC.armedShown = r == "armed"
+        if r == "cleared" then GC.armedShown = false; GC.Refresh() end
+    end, false, 18)
+    v.clr:SetPoint("BOTTOMLEFT", 6, 4)
+    v.clr.tip = "Delete the saved whisper history of this character (this computer only). Click twice within 5 seconds."
+    -- right: roster, two lines a member (name + level, then zone)
+    v.rcol = _G.CreateFrame("Frame", nil, v.body); v.rcol:SetPoint("TOPRIGHT", 0, 0); v.rcol:SetPoint("BOTTOMRIGHT", 0, 0); v.rcol:SetWidth(ROSTERW)
+    v.count = T.Text(v.rcol, "", T.C.gold); v.count:SetPoint("TOPLEFT", 0, -2)
+    v.offB = T.Button(v.rcol, "Show offline", 84, function() v.off = not v.off; v.list.scrollTo(0); GC.Refresh() end, false, 18)
+    v.offB:SetPoint("TOPRIGHT", v.rcol, "TOPRIGHT", 0, 0)
+    v.rbox = _G.CreateFrame("Frame", nil, v.rcol); v.rbox:SetPoint("TOPLEFT", 0, -22); v.rbox:SetPoint("BOTTOMRIGHT", 0, 0)
+    v.list = P.NewList(v.rbox, "TorporSimGuildChatRoster", 10, RROWH, function(p)
+        local r = T.Row(p, RROWH)
+        r.name:ClearAllPoints(); r.name:SetPoint("TOPLEFT", r.icon, "TOPRIGHT", 6, 5); r.name:SetPoint("RIGHT", r.val, "LEFT", -4, 0); r.name:SetWidth(0)
+        r.sub:ClearAllPoints(); r.sub:SetPoint("TOPLEFT", r.name, "BOTTOMLEFT", 0, -2); r.sub:SetPoint("RIGHT", r, "RIGHT", -8, 0)
+        r.val:ClearAllPoints(); r.val:SetPoint("TOPRIGHT", -8, -4); r.val:SetWidth(26)
         r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
         r:SetScript("OnClick", function(self, btn) -- left: whisper (opens the chat box), right: invite to group
             local m = self.m
@@ -552,57 +814,63 @@ local function build(pane)
         local m = v.roster[i]
         r.m = m
         r.bg:SetShown(i % 2 == 0)
-        local tc = _G.CLASS_ICON_TCOORDS and m.class and _G.CLASS_ICON_TCOORDS[m.class]
-        if tc then r.icon.tex:SetTexture("Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes"); r.icon.tex:SetTexCoord(tc[1], tc[2], tc[3], tc[4]); r.icon:Show()
-        else r.icon:Hide() end
+        classIcon(r.icon, m.class)
         r.icon:SetAlpha(m.online and 1 or 0.4)
         local bad = ns.Guild and ns.Guild.BadHas and ns.Guild.BadOn() and ns.Guild.BadHas(m.name) -- F165: red name, private
         r.name:SetText(m.name); T.SetColor(r.name, bad and { 1, 0.25, 0.25 } or m.online and T.ClassColor(m.class) or T.C.muted)
         local GS = ns.GearScore -- 4.20 F237: the score they shared (consent "gear"), kept while they are offline
         local gs = GS and GS.Of(m.full)
-        -- the column is narrow: a shared score replaces the zone there (zone and the exact score stay in the tooltip)
         local gc = gs and ns.Raid and select(2, ns.Raid.Grade(gs.s / 10, gs.l)) -- F063: the grade colour
-        r.sub:SetText(gs and string.format(gc and ("|cff" .. gc .. "GS %.0f|r") or "GS %.0f", gs.s / 10) or (m.online and (m.zone or "") or ("last on " .. (m.last or "?"))))
+        local where = m.online and (m.zone or "") or ("last on " .. (m.last or "?"))
+        r.sub:SetText(gs and (string.format(gc and ("|cff" .. gc .. "GS %.0f|r") or "GS %.0f", gs.s / 10) .. "  " .. where) or where)
         r.val:SetText(tostring(m.level))
         r.tip = { m.full, string.format("Level %d %s - %s", m.level, tostring(m.class or ""):lower(), tostring(m.rankName or "")),
             m.online and m.zone or ("Last online " .. (m.last or "?") .. " ago"), GS and GS.Line(m.full) or false, (m.note and m.note ~= "") and ("Note: " .. m.note) or false, -- false, not nil: ipairs stops at a hole
             bad and ("On your private avoid list" .. ((bad.note or "") ~= "" and (": " .. bad.note) or "")) or false,
-            "Click: whisper tab here - right-click: invite" .. (ns.Guild and ns.Guild.BadOn and ns.Guild.BadOn() and " - shift-click: avoid list" or " - shift-click: game whisper box") }
+            "Click: whisper here - right-click: invite" .. (ns.Guild and ns.Guild.BadOn and ns.Guild.BadOn() and " - shift-click: avoid list" or " - shift-click: game whisper box") }
     end, 0, 0, ROSTERW - 22).fill(22, 0)
-    -- left: the chat history (mouse wheel; at the top it asks the client for older lines) and the input box
+    -- centre: the selected channel's name, its lines (mouse wheel; at the top of Guild it asks the client for older lines) and the input
+    v.title = T.Text(v.body, "", T.C.gold, true); v.title:SetPoint("TOPLEFT", X0, -3); v.title:SetWordWrap(false)
     v.chat = _G.CreateFrame("ScrollingMessageFrame", nil, v.body)
-    v.chat:SetPoint("TOPLEFT", 0, -44); v.chat:SetPoint("BOTTOMRIGHT", v.body, "BOTTOMRIGHT", -(ROSTERW + 10), 44) -- 22 px above the tab strip: the service desk row (Service.lua)
-    -- the tab strip above the chat: Guild + one tab per open whisper conversation (right-click closes), and the two-click history clear
-    v.sel, v.tb = "guild", {}
-    v.clr = T.Button(v.body, "Clear whispers", 92, function()
-        local r = GC.WClearClick()
-        v.clr:SetText(r == "armed" and "Click again" or "Clear whispers"); GC.armedShown = r == "armed"
-        if r == "cleared" then GC.armedShown = false; GC.Refresh() end
-    end, false, 18)
-    v.clr:SetPoint("TOPRIGHT", v.chat, "TOPRIGHT", 0, 22)
-    v.clr.tip = "Delete the saved whisper history of this character (this computer only). Click twice within 5 seconds."
-    v.status = T.Text(v.body, "", T.C.muted); v.status:SetPoint("BOTTOMLEFT", v.body, "BOTTOMLEFT", 6, 26)
+    v.chat:SetPoint("TOPLEFT", X0, -24); v.chat:SetPoint("BOTTOMRIGHT", v.rcol, "BOTTOMLEFT", -10, 72)
+    v.status = T.Text(v.body, "", T.C.muted); v.status:SetPoint("BOTTOMLEFT", v.body, "BOTTOMLEFT", X0 + 6, 30)
     v.status:SetPoint("RIGHT", v.chat, "RIGHT", 0, 0); v.status:SetJustifyH("LEFT")
     pcall(function()
-        v.chat:SetFontObject("GameFontHighlightSmall"); v.chat:SetJustifyH("LEFT"); v.chat:SetFading(false); v.chat:SetMaxLines(CAP + 100)
-        v.chat:SetHyperlinksEnabled(true); v.chat:EnableMouseWheel(true)
+        local okF = pcall(v.chat.SetFontObject, v.chat, _G.TorporBodyBig or "GameFontHighlight")
+        if not okF then v.chat:SetFontObject("GameFontHighlight") end
+        v.chat:SetJustifyH("LEFT"); v.chat:SetFading(false); v.chat:SetMaxLines(SHOW + 200)
+        v.chat:SetHyperlinksEnabled(true); v.chat:EnableMouseWheel(true); v.chat:SetIndentedWordWrap(true)
     end)
     v.chat:SetScript("OnMouseWheel", function(self, delta)
         if delta > 0 then
-            if self.AtTop and self:AtTop() then GC.LoadOlder() end
+            if self.AtTop and self:AtTop() and v.sel == "guild" then GC.LoadOlder() end
             self:ScrollUp()
         else self:ScrollDown() end
     end)
-    v.chat:SetScript("OnHyperlinkClick", function(_, link)
+    -- a name: left click whispers here, right click opens the game's own player menu (SetItemRef); item and other links: the game's tooltip
+    v.chat:SetScript("OnHyperlinkClick", function(self, link, text, button)
         local name = type(link) == "string" and link:match("^player:([^:]+)")
-        if name and GC.SelectWhisper(name, true) == nil then pc(_G.ChatFrame_SendTell, name) end
+        if name and button ~= "RightButton" then
+            if GC.SelectWhisper(name, true) == nil then pc(_G.ChatFrame_SendTell, name) end
+            return
+        end
+        local V = ns.ChatView
+        if V and V.HyperClick then V.HyperClick(self, link, text, button)
+        else pc(_G.SetItemRef, link, text, button, _G.DEFAULT_CHAT_FRAME) end
     end)
+    v.chat:SetScript("OnHyperlinkEnter", function(self, link) local V = ns.ChatView; if V and V.HyperEnter then V.HyperEnter(self, link) end end)
+    v.chat:SetScript("OnHyperlinkLeave", function() local V = ns.ChatView; if V and V.HyperLeave then V.HyperLeave() end end)
     local bg = T.Fill(v.chat, { 0, 0, 0, 0.25 }, "BACKGROUND"); bg:SetAllPoints()
     v.chatBg = bg
     local ok, eb = pcall(_G.CreateFrame, "EditBox", "TorporSimGuildChatInput", v.body, "InputBoxTemplate")
     if not ok then eb = _G.CreateFrame("EditBox", nil, v.body) end
-    eb:SetHeight(20); eb:SetPoint("BOTTOMLEFT", 6, 2); eb:SetPoint("RIGHT", v.chat, "RIGHT", 0, 0); eb:SetAutoFocus(false)
+    eb:SetHeight(22); eb:SetPoint("BOTTOMLEFT", X0 + 6, 4); eb:SetPoint("RIGHT", v.chat, "RIGHT", 0, 0); eb:SetAutoFocus(false)
+    pcall(eb.SetFontObject, eb, _G.TorporBodyBig or "GameFontHighlight")
     pcall(eb.SetMaxLetters, eb, 2000) -- room for a paste; the pad cuts it into sendable lines
+    v.ph = T.Text(eb, L["Click or press Enter to chat"], T.C.muted); v.ph:SetPoint("LEFT", 4, 0)
+    local function ph() v.ph:SetShown((eb:GetText() or "") == "" and not (eb.HasFocus and eb:HasFocus())) end
+    eb:SetScript("OnEditFocusGained", function() v.ph:Hide() end)
+    eb:SetScript("OnEditFocusLost", ph)
     eb:SetScript("OnEnterPressed", function(self) -- only ever the player's own Enter sends
         if v.players then -- the Players view: Enter saves the note of the selected, marked player; nothing is sent
             local s = self:GetText() or ""
@@ -614,14 +882,29 @@ local function build(pane)
         GC.Enter(self)
     end)
     eb:SetScript("OnEscapePressed", function(self) GC.PadClear(); self:SetText(""); GC.PadStatus(); self:ClearFocus() end)
-    eb:SetScript("OnTextChanged", function(self, user) if user and not v.players then GC.PadStatus(self:GetText()) end end)
+    eb:SetScript("OnTextChanged", function(self, user) ph(); if user and not v.players then GC.PadStatus(self:GetText()) end end)
     v.input = eb
-    if ns.Service and ns.Service.Build then -- F086: the service desk strip folds into this page, no window of its own
+    -- Enter while the page is open (and nothing has the keyboard): the cursor goes to our input. Every other key passes on to the game.
+    -- Only out of combat: the keyboard is taken only once "pass on" is set; after Enter the flag goes back to "pass on" on the next
+    -- frame, and if a fight started in between the page lets go of the keyboard (taken again after the fight, GC.Keys).
+    v.keyFrame = pane
+    pcall(pane.SetScript, pane, "OnKeyDown", function(self, key)
+        if key ~= "ENTER" or not eb:IsShown() or pc(_G.InCombatLockdown) then return end
+        if not pcall(self.SetPropagateKeyboardInput, self, false) then return end
+        pcall(eb.SetFocus, eb)
+        local function back()
+            if pc(_G.InCombatLockdown) or not pcall(self.SetPropagateKeyboardInput, self, true) then pcall(self.EnableKeyboard, self, false); v.keysOff = true end
+        end
+        local after = _G.C_Timer and _G.C_Timer.After
+        if not (after and pcall(after, 0, back)) then back() end
+    end)
+    GC.Keys()
+    if ns.Service and ns.Service.Build then -- F086: the service desk strip folds into this page, no window of its own (the row under the lines)
         local sv = ns.Service.Build(v.body)
         if sv then
-            sv.icon:SetPoint("TOPLEFT", 2, -3); sv.text:SetPoint("LEFT", sv.icon, "RIGHT", 6, 0)
-            sv.skip:SetPoint("TOPRIGHT", v.chat, "TOPRIGHT", 0, 44); sv.act:SetPoint("RIGHT", sv.skip, "LEFT", -4, 0)
-            sv.text:SetPoint("RIGHT", sv.act, "LEFT", -4, 0); ns.Service.Refresh()
+            sv.icon:SetPoint("TOPLEFT", v.chat, "BOTTOMLEFT", 4, -3); sv.text:SetPoint("LEFT", sv.icon, "RIGHT", 6, 0)
+            sv.skip:SetPoint("TOPRIGHT", v.chat, "BOTTOMRIGHT", 0, -2); sv.act:SetPoint("RIGHT", sv.skip, "LEFT", -4, 0)
+            sv.text:SetPoint("RIGHT", sv.act, "LEFT", -4, 0); pcall(sv.text.SetWordWrap, sv.text, false); ns.Service.Refresh()
         end
     end
     if PM then
@@ -649,9 +932,7 @@ local function build(pane)
             r.p = x
             local m = x.m
             r.bg:SetShown(i % 2 == 0 or x.n == v.psel)
-            local tc = _G.CLASS_ICON_TCOORDS and x.c and _G.CLASS_ICON_TCOORDS[x.c]
-            if tc then r.icon.tex:SetTexture("Interface\\Glues\\CharacterCreate\\UI-CharacterCreate-Classes"); r.icon.tex:SetTexCoord(tc[1], tc[2], tc[3], tc[4]); r.icon:Show()
-            else r.icon:Hide() end
+            classIcon(r.icon, x.c)
             r.name:SetText(x.n); T.SetColor(r.name, x.c and T.ClassColor(x.c) or T.C.text)
             local ago = x.t and math.max(0, now() - x.t)
             local when = ago and (ago < 3600 and "grouped today" or ago < 86400 and string.format("grouped %.0fh ago", ago / 3600)
@@ -661,15 +942,15 @@ local function build(pane)
             if m then local c = m.k == "like" and T.C.green or T.C.red; pcall(r.strip.SetColorTexture, r.strip, c[1], c[2], c[3], 1); r.strip:Show() else r.strip:Hide() end
             r.tip = { x.n, when ~= "" and when or false, (m and m.note and m.note ~= "") and ("Note: " .. m.note) or false,
                 "Click: Like - right-click: Avoid - again: clear", "Then type a note below and press Enter" }
-        end, 0, 0, 300).fill(ROSTERW + 32, 50)
+        end, X0, 0, 300).fill(ROSTERW + 32, 50)
         v.plist.show(false)
         PM.changed = function() if pane:IsShown() and v.players then GC.Refresh() end end
     end
     GC.BuildGroups(v)
     if ns.LFGCards and ns.LFGCards.Mount then pcall(ns.LFGCards.Mount, v); pcall(ns.LFGCards.Enable) end -- F197: Applicants toggle over the chat
-    if GM and GM.Build then v.gpane = _G.CreateFrame("Frame", nil, v.body); v.gpane:SetPoint("TOPLEFT", 0, 0); v.gpane:SetPoint("BOTTOMRIGHT", v.body, "BOTTOMRIGHT", -(ROSTERW + 10), 0); GM.Build(v.gpane); v.gpane:Hide() end
-    GC.changed = function() if pane:IsShown() then GC.Refresh() end end
-    GC.rosterChanged = GC.changed
+    if GM and GM.Build then v.gpane = _G.CreateFrame("Frame", nil, v.body); v.gpane:SetPoint("TOPLEFT", X0, 0); v.gpane:SetPoint("BOTTOMRIGHT", v.rcol, "BOTTOMLEFT", -10, 0); GM.Build(v.gpane); v.gpane:Hide() end
+    GC.changed = function() if pane:IsVisible() then GC.Refresh() end end -- visible, not just shown: unread counts only clear in view
+    GC.rosterChanged = function() v.who = nil; GC.changed() end
     local G = _G.C_GuildInfo
     pc(G and G.GuildRoster or _G.GuildRoster) -- a fresh roster (the server answers at most every 10 s)
     local C, club, stream = _G.C_Club, guildStream()
@@ -678,15 +959,19 @@ local function build(pane)
     GC.Refresh()
 end
 
--- where the input line sends: GUILD, or WHISPER to the selected conversation
+-- take the keyboard for "press Enter to chat" (out of combat only; else after the fight, PLAYER_REGEN_ENABLED)
+function GC.Keys()
+    local v = GC.view
+    local f = v and v.keyFrame
+    if not f then return end
+    v.keysOff = true
+    if pc(_G.InCombatLockdown) then return end
+    if pcall(f.SetPropagateKeyboardInput, f, true) and pcall(f.EnableKeyboard, f, true) then v.keysOff = false end
+end
+-- where the input line sends: the selected rail entry (nil: nothing is sent)
 local function target()
     local v = GC.view
-    if v and v.sel ~= "guild" then
-        local c = GC.WStore()[v.sel]
-        if c then return "WHISPER", c.name end
-        return nil -- the conversation is gone: never fall back to guild chat
-    end
-    return "GUILD"
+    return GC.SendTarget(v and v.sel or "guild", GC.Ctx())
 end
 function GC.PadStatus(text)
     local v = GC.view
@@ -706,8 +991,10 @@ function GC.Enter(eb)
     local ct, tgt = target()
     if not ct then
         GC.PadClear()
-        eb:SetText("") -- private text must not sit in the box under the Guild tab
-        if v then v.sel = "guild"; GC.Refresh(); GC.PadStatus(); v.status:SetText("That whisper conversation is gone: nothing was sent, your text was cleared") end
+        if v and v.sel and v.sel:find("^w:") then -- private text must not sit in the box under another channel
+            eb:SetText("")
+            v.sel = "guild"; GC.Refresh(); GC.PadStatus(); v.status:SetText("That whisper conversation is gone: nothing was sent, your text was cleared")
+        elseif v and v.status then v.status:SetText(L["You cannot talk in this channel right now: nothing was sent, your text is kept"]) end
         return
     end
     if GC.PadActive() then
@@ -739,14 +1026,14 @@ function GC.Enter(eb)
         return
     end
     if GC.Locked() then lockedMsg(); return end
-    if type(_G.SendChatMessage) ~= "function" or not pcall(_G.SendChatMessage, s, ct, nil, tgt) then failMsg(); return end
+    if not sendChat(s, ct, tgt) then failMsg(); return end
     eb:SetText(""); eb:ClearFocus(); GC.PadStatus()
 end
--- show a conversation tab (opening it when new); focus = put the cursor in the input
+-- show a conversation (opening it when new); focus = put the cursor in the input
 function GC.SelectWhisper(name, focus)
     local key = GC.OpenWhisper(name)
     if not key then return nil end
-    GC.Select(key)
+    GC.Select("w:" .. key)
     local v = GC.view
     if focus and v and v.input and v.input.SetFocus then pcall(v.input.SetFocus, v.input) end
     return key
@@ -755,8 +1042,9 @@ function GC.Select(key)
     local v = GC.view
     if not v then return end
     if v.sel ~= key then GC.PadClear(); if v.input then v.input:SetText("") end end
+    chatMode(v)
     v.sel = key
-    if GC.unread then GC.unread[key] = nil end
+    GC.MarkRead(key)
     GC.PadStatus()
     GC.Refresh()
 end
@@ -771,48 +1059,31 @@ function GC.Cut8(str, n)
     end
     return str:sub(1, n)
 end
-local MAXTAB = 6
-local function tabs(v, T)
-    local list = GC.Tabs()
-    if v.sel ~= "guild" and not GC.WStore()[v.sel] then v.sel = "guild" end
-    local items = { { key = "guild", name = "Guild" } }
-    for i = 1, math.min(#list, MAXTAB) do items[#items + 1] = list[i] end
-    local sel = false
-    for _, it in ipairs(items) do if it.key == v.sel then sel = true end end
-    if not sel then -- the selected conversation is always on screen: it takes the last slot
-        local c = GC.WStore()[v.sel]
-        items[#items] = { key = v.sel, name = c and c.name or v.sel }
+-- the rail: every entry, the selection kept on screen (a gone channel or conversation falls back to Guild, else Say)
+local function rail(v)
+    local list = GC.Rail(GC.Ctx())
+    local has = false
+    for _, e in ipairs(list) do if e.key == v.sel then has = true end end
+    if not has then
+        local first = list[1] and list[1].key or "say"
+        if v.sel ~= first then GC.PadClear(); if v.input then v.input:SetText("") end end
+        v.sel = first
     end
-    local x = 0
-    for i, it in ipairs(items) do
-        local b = v.tb[i]
-        if not b then
-            b = T.Button(v.body, "", 80, nil, false, 18)
-            b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
-            b:SetScript("OnClick", function(self, btn)
-                if btn == "RightButton" then if self.key ~= "guild" then GC.CloseWhisper(self.key) end else GC.Select(self.key) end
-            end)
-            v.tb[i] = b
-        end
-        local n = GC.unread and GC.unread[it.key] or 0
-        b.key = it.key
-        b:SetText(string.format("%s%s", GC.Cut8(short(it.name), 11), n > 0 and string.format(" (%.0f)", n) or ""))
-        b.tip = it.key == "guild" and "Guild chat" or (it.name .. "\nClick: show - right-click: close the tab (the history stays until it expires)")
-        b:ClearAllPoints(); b:SetPoint("TOPLEFT", v.chat, "TOPLEFT", x, 22)
-        T.Backdrop(b, it.key == v.sel and T.C.red or T.C.panel2, it.key == v.sel and T.C.gold or T.C.border)
-        b:Show(); x = x + 82
-    end
-    for i = #items + 1, #v.tb do v.tb[i]:Hide() end
-    v.clr:SetShown(#items > 1)
-    -- F086: the service desk strip shares the tab row: it starts after the last tab and ends left of Clear whispers when that shows
-    local sv = ns.Service and ns.Service.view
-    if sv and sv.icon and sv.skip and sv.skip:GetParent() == v.body then
-        sv.icon:ClearAllPoints(); sv.icon:SetPoint("TOPLEFT", v.chat, "TOPLEFT", x + 4, 19)
-        sv.skip:ClearAllPoints()
-        if #items > 1 then sv.skip:SetPoint("RIGHT", v.clr, "LEFT", -4, 0) else sv.skip:SetPoint("TOPRIGHT", v.chat, "TOPRIGHT", 0, 22) end
-    end
+    v.railRows = list
+    v.railList.update(#list)
+    local cur
+    for _, e in ipairs(list) do if e.key == v.sel then cur = e end end
+    v.title:SetWidth(0)
+    v.title:SetText(cur and ((cur.num and string.format("%.0f. ", cur.num) or (cur.whisper and (L["Whisper"] .. ": ") or "")) .. cur.label) or "")
+    local room = (tonumber(v.chat:GetWidth()) or 400) - 190 -- clear of the Applicants button (it sits 102 px in from the right)
+    v.title:SetWidth(math.max(60, math.min(room, (tonumber(v.title:GetStringWidth()) or 60) + 4)))
+    local whispers = 0
+    for _, e in ipairs(list) do if e.whisper then whispers = whispers + 1 end end
+    v.clr:SetShown(whispers > 0)
     if not GC.armedShown then v.clr:SetText("Clear whispers") end
+    return list
 end
+GC.armedShown = false
 
 function GC.ShowGames(on)
     local v = GC.view
@@ -826,12 +1097,77 @@ function GC.ShowGames(on)
     GC.Refresh()
 end
 
+-- blank lines after the content so a short channel starts at the top of the pane (the message frame fills from the bottom). The lines
+-- are measured with a hidden font string of the frame's font and width, newest first, stopping once the pane is full.
+local function padLines(v, out)
+    local c = v.chat
+    local h, w = tonumber(c:GetHeight()) or 0, tonumber(c:GetWidth()) or 0
+    if h <= 0 or w <= 0 then return 0 end
+    local m = v.measure
+    if not m then
+        m = c:CreateFontString(nil, "BACKGROUND"); m:Hide()
+        if not pcall(m.SetFontObject, m, _G.TorporBodyBig or "GameFontHighlight") then pcall(m.SetFontObject, m, "GameFontHighlight") end
+        v.measure = m
+    end
+    m:SetWidth(w - 4)
+    m:SetText("Xg")
+    local lh = tonumber(m:GetStringHeight()) or 12
+    if lh <= 0 then return 0 end
+    local used = 0
+    for i = #out, 1, -1 do
+        m:SetText(out[i].text)
+        used = used + math.max(lh, tonumber(m:GetStringHeight()) or lh)
+        if used >= h then return 0 end
+    end
+    return math.floor((h - used) / lh) - 2 -- two lines spare: a short guess leaves a small gap, a long one would hide the first line
+end
+-- draw the selected channel: kept at the bottom (newest) unless the player scrolled up, then the same lines stay in view
+local function paint(v)
+    GC.MarkRead(v.sel) -- read: the lines are on screen
+    for i, e in ipairs(v.railRows or {}) do if e.key == v.sel and e.unread > 0 then e.unread = 0; v.railList.update(#v.railRows) end end
+    local recs = GC.Records(v.sel, v.who)
+    local out = GC.RenderLines(recs)
+    local c = v.chat
+    local atBottom = not (c.AtBottom and v.lastSel == v.sel) or c:AtBottom()
+    local off = (not atBottom and c.GetScrollOffset) and (pc(c.GetScrollOffset, c) or 0) or 0
+    c:Clear()
+    for _, l in ipairs(out) do c:AddMessage(l.text, l.r, l.g, l.b) end
+    if #recs == 0 then
+        local msg = v.sel == "guild" and L["No guild chat yet. Lines are kept from now on (14 days, this computer only)."]
+            or v.sel:find("^w:") and L["No whispers yet. Lines are kept across /reload (30 days, this computer only)."]
+            or L["Nothing here yet. New lines show as they arrive and are kept on this computer."]
+        c:AddMessage("|cff808080" .. msg .. "|r"); out = { { text = msg } }
+    end
+    if atBottom then
+        for _ = 1, math.min(80, padLines(v, out)) do c:AddMessage(" ") end
+        pc(c.ScrollToBottom, c)
+    elseif c.SetScrollOffset then -- the lines added since the last draw (found by the last line we drew, so it works at the cap too)
+        local added = #out - (v.lastN or #out)
+        if #recs >= SHOW then -- at the cap old lines drop off the top too: find the last line we drew
+            added = 0
+            for i = #out, 1, -1 do if out[i].text == v.lastText then added = #out - i; break end end
+        end
+        pc(c.SetScrollOffset, c, off + added)
+    end
+    v.lastSel, v.lastText, v.lastN = v.sel, out[#out] and out[#out].text, #out
+end
+-- a new line somewhere (GC.OnRecord): the rail's counts, and the lines when the selected channel changed; the chat view only
+function GC.Light()
+    local v = GC.view
+    if not (v and v.railList) then return end
+    if v.players or v.gmode or v.games or (ns.LFGCards and ns.LFGCards.shown) then rail(v); return end
+    local sel = v.sel
+    rail(v)
+    if v.linesDirty or v.sel ~= sel then v.linesDirty = false; paint(v) end
+end
+
 function GC.Refresh()
     if ns.Service and ns.Service.Refresh then pcall(ns.Service.Refresh) end -- the strip's enabled state and expiry follow the page
     local v = GC.view
     if not v then return end
     local motd = GC.Clean(pc(_G.GetGuildRosterMOTD)) or ""
     local info = GC.Clean(pc(_G.GetGuildInfoText)) or ""
+    if motd ~= "" then GC.NoteMotd(motd) end
     v.motd:SetText(motd ~= "" and ("Message of the day: " .. motd) or "No message of the day")
     v.motd:SetWordWrap(v.open); v.info:SetText(v.open and info or ""); v.info:SetShown(v.open and info ~= "")
     v.more:SetText(v.open and "Less" or "Info")
@@ -839,28 +1175,28 @@ function GC.Refresh()
     v.openChat:SetShown(X and X.CanOpenGuild and X.CanOpenGuild() and true or false)
     local top = v.open and math.min(150, 26 + (tonumber(v.motd:GetStringHeight()) or 12) + (info ~= "" and (tonumber(v.info:GetStringHeight()) or 0) or 0)) or 22
     v.body:ClearAllPoints(); v.body:SetPoint("TOPLEFT", 0, -top); v.body:SetPoint("BOTTOMRIGHT", 0, 0)
-    -- roster
+    -- roster (narrower in a small window so the chat keeps its room)
+    local pw = tonumber(v.pane and v.pane.GetWidth and v.pane:GetWidth()) or 0
+    v.rcol:SetWidth(pw > 0 and pw < 900 and ROSTERW_S or ROSTERW)
     local list, on, total = GC.Roster(v.off)
     v.roster = list
-    local classOf = {}
-    for _, m in ipairs(list) do classOf[m.name] = m.class end
-    if v.off == false then -- offline members' colours for old lines too
-        for _, m in ipairs((GC.Roster(true))) do classOf[m.name] = classOf[m.name] or m.class end
-    end
+    v.who = v.who or GC.Who()
     v.count:SetText(total > 0 and string.format("%d/%d online", on, total) or "Not in a guild")
     v.offB:SetText(v.off and "Hide offline" or "Show offline")
     v.list.update(#list)
+    rail(v)
     if v.gpane then -- F338: Games view in the chat's place
         v.gamesB:SetText(v.games and "Chat" or "Games")
         v.gpane:SetShown(v.games and true or false)
         if v.games then
-            v.chat:Hide(); v.input:SetShown(false)
+            v.chat:Hide(); v.input:SetShown(false); v.title:Hide()
             if v.plist then v.plist.show(false); v.hint:Hide() end
             ns.Games.Refresh()
             return
         end
         v.input:SetShown(not v.gmode); v.chat:SetShown(not v.players and not v.gmode and not (ns.LFGCards and ns.LFGCards.shown))
     end
+    v.title:SetShown(not v.players and not v.gmode and not (ns.LFGCards and ns.LFGCards.shown))
     if v.plist then -- F266: Players view in the chat's place
         v.playersB:SetText(v.players and "Chat" or "Players")
         v.chat:SetShown(not v.players and not v.gmode and not (ns.LFGCards and ns.LFGCards.shown)); v.input:SetShown(not v.gmode); v.hint:SetShown(v.players and true or false)
@@ -874,18 +1210,12 @@ function GC.Refresh()
         end
         v.plist.show(false)
     end
-    -- chat (rebuilt from the kept lines; the frame stays at the bottom unless the player scrolled up)
-    tabs(v, ns.Theme)
-    local lines, t = GC.Lines(), now()
-    v.chat:Clear()
-    if v.sel ~= "guild" then
-        local ws = GC.WLoad(v.sel, 300)
-        for _, r in ipairs(ws) do v.chat:AddMessage(GC.WFormat(r, t)) end
-        if #ws == 0 then v.chat:AddMessage("|cff808080No whispers yet. Lines are kept across /reload (30 days, this computer only).|r") end
-        return
+    paint(v)
+    local sv = ns.Service and ns.Service.view -- the service desk line: the whole row when it offers no action
+    if sv and sv.text and sv.act and sv.text:GetParent() == v.body then
+        sv.text:ClearAllPoints(); sv.text:SetPoint("LEFT", sv.icon, "RIGHT", 6, 0)
+        if sv.act:IsShown() then sv.text:SetPoint("RIGHT", sv.act, "LEFT", -4, 0) else sv.text:SetPoint("RIGHT", v.chat, "RIGHT", 0, 0) end
     end
-    for _, l in ipairs(lines) do v.chat:AddMessage(GC.Format(l, classOf, t)) end
-    if #lines == 0 then v.chat:AddMessage("|cff808080No guild chat yet. Lines are kept from now on (14 days, this computer only).|r") end
     if v.gmode then GC.RefreshGroups() end
 end
 
@@ -906,7 +1236,8 @@ function GC.BuildGroups(v)
     local LF, T, P = ns.LFG, ns.Theme, ns.Panels
     if not (LF and T and P and P.NewList) then return end
     local g = _G.CreateFrame("Frame", nil, v.body)
-    g:SetPoint("TOPLEFT", 0, 0); g:SetPoint("BOTTOMRIGHT", v.body, "BOTTOMRIGHT", v.noRoster and 0 or -(ROSTERW + 10), 0)
+    g:SetPoint("TOPLEFT", v.noRoster and 0 or (RAILW + 8), 0)
+    if v.rcol then g:SetPoint("BOTTOMRIGHT", v.rcol, "BOTTOMLEFT", -10, 0) else g:SetPoint("BOTTOMRIGHT", v.body, "BOTTOMRIGHT", v.noRoster and 0 or -(ROSTERW + 10), 0) end
     if not v.noRoster then g:Hide() end
     v.gbox, v.band = g, true
     local known = false

@@ -423,6 +423,15 @@ function P.Blizzard(id, ah)
     if #f ~= 5 or not (f[1] and f[2] and f[3] and f[2] > 0) then return nil end
     local function known(v) return v and v > 0 and v or nil end -- false (empty field) and 0: not known
     local m3, m14 = known(f[4]), known(f[5])
+    -- Market's RMT guard (4.20.1): a feed whose lowest is a gold seller's listing is no price; prices over the cap cut to the lowest
+    local M, A = ns.Market, ns.AH
+    local cap = M and M.CapOf and A and A.Latest and pc(M.CapOf, pc(A.Latest, ah), num(id))
+    if cap then
+        if f[1] > cap then return nil end
+        if f[2] > cap then f[2] = f[1] end
+        if m3 and m3 > cap then m3 = f[1] end
+        if m14 and m14 > cap then m14 = f[1] end
+    end
     return { min = f[1], median = f[2], qty = f[3], m3 = m3, m14 = m14, trend = m3 and m14 and floor((m3 - m14) / m14 * 100 + 0.5) or nil,
         at = num(b.at), source = "Blizzard" }
 end

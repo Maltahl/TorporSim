@@ -83,12 +83,11 @@ end
 ---------------------------------------------------------------- what to stand down for
 Bg.OTHER = { "Baganator", "Bagnon", "ArkInventory", "AdiBags", "OneBag3", "Baggins", "ClassicUIForever_Bags" }
 function Bg.StandDown()
-    local GP = _G.C_GamePad
-    if (GP and GP.IsEnabled and pc(GP.IsEnabled)) or pc(_G.GetCVarBool, "GamePadEnable") then return L["Gamepad mode: using the game's bags"] end
+    if ns.Swap and ns.Swap.Gamepad() then return L["Gamepad mode: using the game's bags"] end -- the interface style, as Blizzard's bags
     local A = _G.C_AddOns
     local loaded = (A and A.IsAddOnLoaded) or _G.IsAddOnLoaded
     for _, n in ipairs(Bg.OTHER) do
-        if pc(loaded, n) then return string.format(L["Another bag addon is active: %s. Turn it off to use TorporSim bags."], n) end
+        if pc(loaded, n) then return string.format(L["%s is showing your bags (turn it off for TorporSim's)"], n) end
     end
 end
 
@@ -577,11 +576,11 @@ for _, n in ipairs({ "OpenAllBags", "CloseAllBags", "ToggleAllBags", "ToggleBack
     end
 end
 if ns.Swap and ns.Swap.Register then
-    ns.Swap.Register(Bg.KEY, { label = "bags", custom = function(useBlizzard) Bg.Apply(useBlizzard) end,
+    ns.Swap.Register(Bg.KEY, { label = "bags", custom = function(useBlizzard) Bg.Apply(useBlizzard) end, reason = Bg.StandDown,
         tip = L["Gamepad mode and other bag addons (Baganator, Bagnon, ...) always use their own bags."] })
     ns.Swap.Register(Bg.BANK_KEY, { frame = "BankFrame", label = "bank", mode = "cover",
         show = function() Bg.BankOpen() end, hide = function() Bg.BankClosed() end,
-        stepAside = function() return Bg.StandDown() end })
+        stepAside = function() return Bg.StandDown() end, reason = Bg.StandDown })
 end
 
 ---------------------------------------------------------------- John tools (F300): find, space, open, the switch; sort as a button

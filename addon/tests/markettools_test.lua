@@ -14,7 +14,11 @@ local function setup(db)
     return Mock.load("Json", "Settings", "AH", "PriceHistory", "PriceRule", "Market", "Tools", "MarketTools")
 end
 local function scans(fac, neu) return { ah = { ["Realm-Alliance"] = fac, ["Realm-Neutral"] = neu } } end
-local function store(key, at, items, dist) return { realm = "Realm", ah = key, faction = key, at = at, items = items, dist = dist or {}, hist = {} } end
+-- s = 3: three sellers back each sell price (Market's RMT guard: one seller's listings never set it)
+local function store(key, at, items, dist)
+    for _, e in pairs(items) do e.s = e.s or 3 end
+    return { realm = "Realm", ah = key, faction = key, at = at, items = items, dist = dist or {}, hist = {} }
+end
 
 function T.test_registers_three_read_tools_none_protected()
     local ns = setup()

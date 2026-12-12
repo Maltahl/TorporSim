@@ -146,6 +146,10 @@ function D.Report()
     end
     local okU, usage = pcall(D.AddonLines) -- F164: one memory refresh per report
     if okU then for _, l in ipairs(usage) do out[#out + 1] = l end end
+    if ns.Blocked and ns.Blocked.Lines then -- Blizzard's "blocked from an action" popups, with the function the game named
+        local ok, lines = pcall(ns.Blocked.Lines)
+        if ok then for _, l in ipairs(lines) do out[#out + 1] = l end end
+    end
     local errs = type(_G.TorporSimDB) == "table" and _G.TorporSimDB.errors
     if type(errs) ~= "table" or #errs == 0 then out[#out + 1] = "No TorporSim errors recorded."; return table.concat(out, "\n") end
     out[#out + 1] = #errs .. " error(s), newest first:"
@@ -168,8 +172,8 @@ end
 function D.Command(rest)
     pcall(function()
         if (rest or ""):lower() == "clear" then
-            if type(_G.TorporSimDB) == "table" then _G.TorporSimDB.errors = {} end
-            return print("TorporSim: error log cleared")
+            if type(_G.TorporSimDB) == "table" then _G.TorporSimDB.errors, _G.TorporSimDB.blocked = {}, {} end
+            return print("TorporSim: error and blocked logs cleared")
         end
         if ns.UI and ns.UI.Show then ns.UI.Show(D.Report(), "TorporSim bug report") else print(D.Report()) end
     end)
@@ -177,24 +181,7 @@ end
 
 D.Hook()
 
--- "<addon> has been blocked from an action only available to the Blizzard UI": the game names the function in the event; log it
--- (any addon, so a shared cause shows up) and say it once per function, so the popup can be traced to a line
-D.blocked = {}
-function D.OnBlocked(event, addon, func)
-    local key = tostring(addon) .. ":" .. tostring(func)
-    if D.blocked[key] then return end
-    D.blocked[key] = true
-    local st = type(_G.debugstack) == "function" and _G.debugstack(3) or ""
-    D.Record("TorporSim saw " .. tostring(event) .. ": " .. tostring(addon) .. " called " .. tostring(func), st)
-    print(string.format("|cffff6060TorporSim: %s was blocked calling %s|r (/tsim bug for details)", tostring(addon), tostring(func)))
-end
-if type(_G.CreateFrame) == "function" then
-    local ok, f = pcall(_G.CreateFrame, "Frame")
-    if ok and f then
-        for _, e in ipairs({ "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN" }) do pcall(f.RegisterEvent, f, e) end
-        f:SetScript("OnEvent", function(_, e, a, fn) pcall(D.OnBlocked, e, a, fn) end)
-    end
-end
+-- ADDON_ACTION_FORBIDDEN / _BLOCKED: Blocked.lua (first in the TOC), shown in D.Report
 
 ---------------------------------------------------------------- F234: /tsim itemprobe (dev tool)
 -- The client has a row for every Classic item, but the server only sends Forever's; an unsent item shows a placeholder and an

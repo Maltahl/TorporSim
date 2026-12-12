@@ -11,6 +11,14 @@ local function fn(ns_, name) local t = _G[ns_]; return (type(t) == "table" and t
 local function pick(ns_, name, global) return fn(ns_, name) or (type(_G[global or name]) == "function" and _G[global or name]) or nil end
 local function pc(f, ...) if not f then return nil end local r = { pcall(f, ...) }; if r[1] then return unpack(r, 2, table.maxn(r)) end end
 
+---------------------------------------------------------------- gamepad mode
+-- the gamepad interface style, what Blizzard's own UI switches on (InputUtil.IsGamepadUIEnabled). Not C_GamePad.IsEnabled() or the
+-- GamePadEnable CVar: those are on whenever gamepad support is, while the player uses the mouse (4.20.1: no bags, bank or mail)
+function CP.GamepadStyle()
+    local S = _G.C_InputInterfaceStyle
+    return pc(type(S) == "table" and S.GetCurrentStyle or nil) == 1 -- Enum.InputDeviceInterfaceType.Gamepad
+end
+
 ---------------------------------------------------------------- items
 -- all of GetItemInfo's returns (name, link, quality, ilvl, minLevel, type, subType, stack, equipLoc, icon, sellPrice, classID, ...)
 function CP.ItemInfo(id) return pc(pick("C_Item", "GetItemInfo"), id) end
@@ -202,6 +210,9 @@ function CP.TradeFrame() return _G.TradeSkillFrame or _G.ProfessionsFrame end
 ---------------------------------------------------------------- combat
 function CP.Secret(v) local f = _G.issecretvalue; return type(f) == "function" and f(v) and true or false end
 -- the combat log row reader, or nil: Forever (Midnight-era client) has neither (dump 2026-12-08)
+-- true: the client says the event is callback-only (C_EventUtils.IsCallbackEvent, on Forever): Frame:RegisterEvent of it from addon
+-- code is ADDON_ACTION_FORBIDDEN (Blizzard's "blocked" popup)
+function CP.CallbackOnly(e) local f = fn("C_EventUtils", "IsCallbackEvent"); return f and pc(f, e) == true or false end
 function CP.CombatLogReader() return fn("C_CombatLog", "GetCurrentEventInfo") or (type(_G.CombatLogGetCurrentEventInfo) == "function" and _G.CombatLogGetCurrentEventInfo) or nil end
 local function enum(group, key, default) local E = _G.Enum; local g = type(E) == "table" and E[group]; return type(g) == "table" and tonumber(g[key]) or default end
 local function plain(v) if CP.Secret(v) then return nil end return tonumber(v) end

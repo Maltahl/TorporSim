@@ -420,6 +420,11 @@ function W.Run(f, n, ...)
     for _, h in ipairs(f._hooks[n] or {}) do safe(h, f, ...) end
 end
 function Frame:RegisterEvent(e)
+    if W.CALLBACK_ONLY[e] then -- the client: ADDON_ACTION_FORBIDDEN (Blizzard's popup), which pcall does not hide; record it
+        S.forbidden[#S.forbidden + 1] = "Frame:RegisterEvent(" .. e .. ")"
+        W.Fire("ADDON_ACTION_FORBIDDEN", "TorporSim", "Frame:RegisterEvent()")
+        error("ADDON_ACTION_FORBIDDEN: Frame:RegisterEvent(" .. e .. ")", 2)
+    end
     if type(e) ~= "string" or not W.EventKnown(e) then error("Attempt to register unknown event \"" .. tostring(e) .. "\"", 2) end
     self._events = self._events or {}
     if not self._events[e] then S.evseq = S.evseq + 1; self._events[e] = S.evseq end
@@ -754,10 +759,14 @@ for _, m in ipairs({ "SetUnit", "ClearModel", "SetDisplayInfo", "TryOn", "Undres
 function Model:GetFacing() return 0 end
 local SMF = {}
 for k, v in pairs(Frame) do SMF[k] = v end
-function SMF:AddMessage(t) self._msgs = self._msgs or {}; self._msgs[#self._msgs + 1] = tostring(t or "") end
-function SMF:Clear() self._msgs = {} end
+function SMF:AddMessage(t, r, g, b)
+    self._msgs = self._msgs or {}; self._msgs[#self._msgs + 1] = tostring(t or "")
+    self._rgb = self._rgb or {}; self._rgb[#self._msgs] = r and { r, g or 1, b or 1 } or false
+end
+function SMF:Clear() self._msgs, self._rgb = {}, {} end
+function SMF:SetFontObject(f) self._fontObj = f end
 function SMF:GetNumMessages() return #(self._msgs or {}) end
-for _, m in ipairs({ "SetFading", "SetMaxLines", "ScrollUp", "ScrollDown", "ScrollToBottom", "ScrollToTop", "SetFontObject", "SetJustifyH",
+for _, m in ipairs({ "SetFading", "SetMaxLines", "ScrollUp", "ScrollDown", "ScrollToBottom", "ScrollToTop", "SetJustifyH",
     "SetHyperlinksEnabled", "SetInsertMode", "SetTimeVisible", "SetFont", "SetIndentedWordWrap", "SetSpacing", "SetTextColor", "SetFadeDuration" }) do
     SMF[m] = function() end
 end
@@ -783,8 +792,11 @@ local EXTRA = { Button = { OnClick = 1, PreClick = 1, PostClick = 1, OnDoubleCli
 EXTRA.CheckButton, EXTRA.ItemButton, EXTRA.DressUpModel = EXTRA.Button, EXTRA.Button, EXTRA.PlayerModel
 function W.SCRIPTS_OK(f, n) return COMMON[n] ~= nil or (EXTRA[f._kind] and EXTRA[f._kind][n] ~= nil) or false end
 
--- events the client knows (RegisterEvent of another name errors). Forever: no COMBAT_LOG_EVENT_UNFILTERED (there is no combat log).
-W.NO_EVENT = { COMBAT_LOG_EVENT_UNFILTERED = true, COMBAT_LOG_EVENT = true }
+-- events the client knows (RegisterEvent of another name errors). Forever (Midnight engine): the combat log events are callback-only
+-- (CallbackEvent in the API docs); Frame:RegisterEvent of one from addon code is ADDON_ACTION_FORBIDDEN, the login popup of 4.20.0.
+W.NO_EVENT = {}
+W.CALLBACK_ONLY = { COMBAT_LOG_EVENT_UNFILTERED = true, COMBAT_LOG_EVENT = true, COMBAT_LOG_EVENT_INTERNAL_UNFILTERED = true,
+    COMBAT_LOG_APPLY_FILTER_SETTINGS = true, COMBAT_LOG_REFILTER_ENTRIES = true }
 function W.EventKnown(e) return not W.NO_EVENT[e] and e:match("^[A-Z][A-Z0-9_]+$") ~= nil end
 
 ---------------------------------------------------------------- templates the addon inherits
@@ -936,7 +948,7 @@ end
 function W.install(opts)
     opts = opts or {}
     if S then for _, o in ipairs(S.objects) do if o._name and _G[o._name] == o then _G[o._name] = nil end end end -- a fresh client
-    S = { objects = {}, errors = {}, seq = 0, evseq = 0, gen = 1, raise = 0, now = opts.now or 1796904000, uptime = 1000, timers = {},
+    S = { objects = {}, errors = {}, forbidden = {}, seq = 0, evseq = 0, gen = 1, raise = 0, now = opts.now or 1796904000, uptime = 1000, timers = {},
         screenW = opts.screenW or 1920, screenH = opts.screenH or 1080, dirty = true }
     W.S = S
     local root = newObj("Frame", nil, nil); root._isRoot = true

@@ -21,7 +21,9 @@ local function sns(o)
     _G.C_BattleNet = { GetAccountInfoByGUID = function(g) return W.bnet[g] and { accountName = "x" } or nil end }
     W.refArgs = {}
     _G.GetInviteReferralInfo = o.referral and function(g) W.refArgs[#W.refArgs + 1] = g; return g and nil, nil, nil, true end or nil
-    _G.C_GamePad = o.pad and { IsEnabled = function() return true end } or nil
+    -- gamepad support is on in both cases; only the gamepad interface style (o.pad) counts as gamepad mode (4.20.1)
+    _G.C_GamePad = { IsEnabled = function() return true end }
+    _G.C_InputInterfaceStyle = { GetCurrentStyle = function() return o.pad and 1 or 0 end }
     _G.issecretvalue = function(v) return v == "SECRET" end
     _G.TorporSimDB, _G.TorporSimCharDB = nil, nil
     local cf = _G.CreateFrame; _G.CreateFrame = nil

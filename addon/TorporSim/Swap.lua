@@ -9,7 +9,11 @@
 --
 -- Later waves: ns.Swap.Register(key, { frame = "GlobalName", label = "auction house", mode = "cover",
 --   show = function(blizzFrame) open ours (may be called twice) end, hide = function() close ours end,
---   stepAside = function(blizzFrame) return "why" to leave theirs this session, or nil end, tip = "extra Settings tooltip line",
+--   stepAside = function(blizzFrame) return "why" [, quiet] to leave theirs this showing, or nil end, tip = "extra Settings tooltip line",
+--   reason = function() return "why" ours stands down whatever frame is showing, or nil end (Settings > Windows shows it),
+--   others = { "TradeSkillMaster" } addons whose own window may replace theirs: being loaded is not enough (TSM stays loaded for prices);
+--     ours waits SETTLE s, then stands aside only while theirs is off screen (faded, shrunk, moved, hidden parent), and takes over
+--     when it comes back (the other addon's "default UI" button / its option off); otherAside(name) runs when it stands aside,
 --   skip = function(blizzFrame) true: leave this showing of theirs alone end (all three optional) })
 -- or, for a set of frames the module parks itself (F323 bags): ns.Swap.Register(key, { label =, custom = function(useBlizzard) end })
 -- then ns.Swap.Switch(key) from the one-click switch button on our view, ns.Swap.Restore(key) on our own close path.
@@ -30,6 +34,61 @@ local function saved()
     if type(_G.TorporSimDB) ~= "table" then _G.TorporSimDB = {} end
     if type(_G.TorporSimDB.swap) ~= "table" then _G.TorporSimDB.swap = {} end
     return _G.TorporSimDB.swap
+end
+
+-- gamepad mode: the gamepad interface style (Compat.GamepadStyle), never "gamepad support on"
+function W.Gamepad() local CP = ns.Compat; return CP and CP.GamepadStyle and CP.GamepadStyle() or false end
+
+-- a Blizzard frame the player can actually see: shown, not faded, not shrunk to nothing, not moved off screen
+local function num(v) v = tonumber(v); if v and v == v then return v end end
+local function call(f, m) local fn = f[m]; if type(fn) == "function" then local ok, v = pcall(fn, f); if ok then return v end end end
+function W.OnScreen(f)
+    if type(f) ~= "table" or not call(f, "IsVisible") then return false end
+    if (num(call(f, "GetEffectiveAlpha") or call(f, "GetAlpha")) or 1) < 0.99 then return false end
+    local U = _G.UIParent
+    local fs, us = num(call(f, "GetEffectiveScale")) or 1, type(U) == "table" and num(call(U, "GetEffectiveScale")) or 1
+    if fs < 0.2 * us then return false end
+    local l, r, t, b = num(call(f, "GetLeft")), num(call(f, "GetRight")), num(call(f, "GetTop")), num(call(f, "GetBottom"))
+    local w, h = type(U) == "table" and num(call(U, "GetRight")), type(U) == "table" and num(call(U, "GetTop"))
+    if not (l and r and t and b and w and h) then return true end -- no layout yet: IsVisible decides
+    return not (r * fs < 0 or l * fs > w * us or t * fs < 0 or b * fs > h * us)
+end
+
+W.SETTLE, W.POLL = 0.3, 0.25
+local function otherLoaded(r)
+    local A = _G.C_AddOns
+    local loaded = (type(A) == "table" and A.IsAddOnLoaded) or _G.IsAddOnLoaded
+    for _, n in ipairs(r.others or {}) do local ok, v = pcall(loaded, n); if ok and v then return n end end
+end
+local apply
+-- while theirs shows and ours stands aside for another addon's window, ask again every POLL s
+local function poll(r)
+    local f = _G[r.frame]
+    if r.open or not r.byOther or type(f) ~= "table" or not call(f, "IsShown") then r.polling = false; return end
+    W.Retry(r.key)
+    local C = _G.C_Timer
+    if r.open or not r.byOther or not (C and C.After) then r.polling = false; return end
+    C.After(W.POLL, function() poll(r) end)
+end
+local function startPoll(r)
+    local C = _G.C_Timer
+    if r.polling or not (C and C.After) then return end
+    r.polling = true
+    C.After(W.POLL, function() poll(r) end)
+end
+-- -> why ours stays off for this showing (quiet: no chat line) when another addon's window may have theirs
+local function othersAside(r, f)
+    local n = otherLoaded(r)
+    if not n then return end
+    local now = num(_G.GetTime and _G.GetTime()) or 0
+    r.shownAt = r.shownAt or now
+    if now - r.shownAt < W.SETTLE then r.byOther, r.waiting = true, true; startPoll(r); return "Waiting for " .. n, true end
+    r.waiting = false
+    if not W.OnScreen(f) then
+        r.byOther = true; startPoll(r)
+        if r.otherAside then pcall(r.otherAside, n) end
+        return n .. "'s window has the " .. tostring(r.label)
+    end
 end
 
 function W.UseBlizzard(key)
@@ -70,7 +129,7 @@ local function give(r, f, reopen)
     r.taken = false
 end
 
-local function apply(r, reopen)
+function apply(r, reopen)
     local f = _G[r.frame]
     if type(f) ~= "table" then return end
     if W.UseBlizzard(r.key) then
@@ -85,18 +144,21 @@ local function apply(r, reopen)
     -- e.g. FriendsFrame on its Who tab (/who while ours is open too): theirs stays, ours is left as it is
     if r.skip then local ok, s = pcall(r.skip, f); if ok and s then return end end
     -- stepAside(f) -> reason: leave theirs for this session (gamepad UI, another addon already replaced it); said once per reason
-    local okA, aside = true, nil
-    if not r.open and not r.taken and r.stepAside then okA, aside = pcall(r.stepAside, f) end
+    local okA, aside, quiet = true, nil, nil
+    local ask = not r.open and not r.taken and r.session ~= false -- false: the player switched to ours this session
+    r.byOther = false -- only an "others" stand-aside is polled (never an error or a gamepad one)
+    if ask and r.others then okA, aside, quiet = pcall(othersAside, r, f) end
+    if ask and okA and aside == nil and r.stepAside then okA, aside, quiet = pcall(r.stepAside, f) end
     if okA and type(aside) == "string" then
-        r.session, r.said = true, r.said or {}
-        if not r.said[aside] then r.said[aside] = true; say(aside) end
+        r.session, r.aside, r.said = true, aside, r.said or {}
+        if not quiet and not r.said[aside] then r.said[aside] = true; say(aside) end
         return
     end
     if not r.open then
         local ok, err = pcall(r.show, f)
         if not ok then
             if r.taken then give(r, f) end
-            r.session = true -- this session only: the game's window
+            r.session, r.aside = true, "error: " .. tostring(err):sub(1, 80) -- this session only: the game's window
             return say("showing the game's " .. r.label .. " (" .. tostring(err):sub(1, 80) .. ")")
         end
         r.open = true
@@ -110,7 +172,7 @@ local function onHide(r)
     if r.mode == "hide" and r.taken then r.taken = false; return end -- we hid it ourselves: ours stays
     if r.taken then give(r, _G[r.frame]) end
     if r.open then r.open = false; pcall(r.hide) end
-    r.session = nil -- the next open follows the setting again
+    r.session, r.aside, r.shownAt, r.waiting = nil, nil, nil, false -- the next open follows the setting again
 end
 
 local function attach(r)
@@ -163,13 +225,13 @@ function W.IsParked(f) return parked[f] ~= nil end
 function W.SetUseBlizzard(key, v)
     saved()[key] = v and true or nil
     local r = regs[key]
-    if r then r.session = nil; if r.custom then pcall(r.custom, W.UseBlizzard(key)) else pcall(apply, r, true) end end
+    if r then r.session, r.aside, r.byOther, r.waiting = nil, nil, false, false; if r.custom then pcall(r.custom, W.UseBlizzard(key)) else pcall(apply, r, true) end end
 end
 -- one-click switch on our view or on theirs: this session only
 function W.Switch(key)
     local r = regs[key]
     if not r then return end
-    r.session = not W.UseBlizzard(key)
+    r.session, r.aside, r.byOther, r.waiting = not W.UseBlizzard(key), nil, false, false
     if r.custom then pcall(r.custom, r.session) else pcall(apply, r, true) end
 end
 -- our own close path (after it ends the session, or when ours closes alone): Blizzard's frame back to normal
@@ -177,7 +239,22 @@ function W.Restore(key)
     local r = regs[key]
     local f = r and _G[r.frame]
     if type(f) == "table" and r.taken then give(r, f) end
-    if r then r.open, r.session = false, nil end
+    if r then r.open, r.session, r.aside, r.byOther, r.waiting = false, nil, nil, false, false end
+end
+-- a module whose stepAside may change its mind while theirs shows (mail: TSM's window closed): ask again, take over if it says so
+function W.Retry(key)
+    local r = regs[key]
+    if not (r and r.aside) then return end
+    r.session, r.aside = nil, nil
+    apply(r)
+end
+-- why ours is standing down right now (Settings > Windows), nil when it is not or the player chose Blizzard's
+function W.Reason(key)
+    local r = regs[key]
+    if not r then return nil end
+    if r.aside then return r.aside end
+    if W.UseBlizzard(key) then return nil end
+    if r.reason then local ok, why = pcall(r.reason); if ok and type(why) == "string" then return why end end
 end
 
 function W.OnEvent(e, a1)
@@ -204,9 +281,18 @@ function W.SettingsRows(parent, y)
         local t = cb.Text or _G["TorporSimOptSwap_" .. key .. "Text"]
         if t then t:SetText("Use Blizzard's " .. r.label) end
         cb.tooltipText = "Off: TorporSim's window opens in its place (a button on it switches back for this visit)." .. (r.tip and ("\n" .. r.tip) or "")
-        cb:SetChecked(saved()[key] == true)
-        cb:SetScript("OnShow", function(self) self:SetChecked(saved()[key] == true) end)
-        cb:SetScript("OnClick", function(self) W.SetUseBlizzard(key, self:GetChecked() and true or false) end)
+        -- the live stand-down reason beside the box: "Off: Gamepad mode: using the game's bags"
+        local why = parent:CreateFontString("TorporSimOptSwap_" .. key .. "Why", "ARTWORK", "GameFontHighlightSmall")
+        why:SetPoint("LEFT", t or cb, "RIGHT", 10, 0); why:SetWidth(420); why:SetJustifyH("LEFT"); why:SetWordWrap(false)
+        why:SetTextColor(1, 0.6, 0.2)
+        local function paint()
+            cb:SetChecked(saved()[key] == true)
+            local w = W.Reason(key)
+            why:SetText(w and ("Off: " .. w) or "")
+        end
+        paint()
+        cb:SetScript("OnShow", paint)
+        cb:SetScript("OnClick", function(self) W.SetUseBlizzard(key, self:GetChecked() and true or false); paint() end)
         dy = dy - 28
     end
     return y - dy

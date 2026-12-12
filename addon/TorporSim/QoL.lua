@@ -700,7 +700,7 @@ end
 -- character, by GUID; duels carry only a name) is declined before the popup; group-finder invites (roles proposed) always pass; a secret name or GUID is left to the
 -- player. DeclineGroup / CancelDuel are absent-probed (pc tolerates a missing global). Shared quests: only a party member's share
 -- is confirmed, never in combat. Never auto-invites (spec naowh-questing-small.md section 1; owner #45).
-local function padStyle() local P = _G.C_GamePad; return P and type(P.IsEnabled) == "function" and pc(P.IsEnabled) == true end
+local function padStyle() local CP = ns.Compat; return CP and CP.GamepadStyle and CP.GamepadStyle() or false end -- the style, not pad support
 -- Retail PARTY_INVITE_REQUEST: (inviter, isTank, isHealer, isDamage, isNativeRealm, allowMultipleRoles, inviterGUID, questSessionActive).
 -- Roles are only proposed by the group finder, so any true role flag is the primary signal; GetInviteReferralInfo(guid) (4th result
 -- isQuickJoin) is a secondary probe. Forever shape unverified (evidence: open questions).

@@ -125,19 +125,15 @@ function V.ShowTab(tab)
     end
 end
 
--- gamepad interface on (probe P6: the CVar and C_GamePad), or another addon already faded the mailbox / TSM's mail window -> why
-local OTHER = { "TradeSkillMaster" } -- ponytail: TSM replaces the mailbox by default; when its own option is off we still step aside
+-- why ours stays off whatever mailbox shows: the gamepad interface style (Swap.Gamepad, as Blizzard's own UI)
+function V.Reason()
+    if ns.Swap and ns.Swap.Gamepad() then return L["Gamepad mode: using the game's mailbox"] end
+end
+-- -> why ours stays off for this showing, or nil to take over (TSM's own mail window: Swap "others" below)
 function V.StepAside(f)
-    local GP = _G.C_GamePad
-    if (GP and GP.IsEnabled and pc(GP.IsEnabled)) or pc(_G.GetCVarBool, "GamePadEnable") or pc(_G.C_CVar and _G.C_CVar.GetCVarBool, "GamePadEnable") then
-        return L["Gamepad mode: using the game's mailbox"]
-    end
-    local a = f and f.GetAlpha and pc(f.GetAlpha, f)
-    if (num(a) or 1) < 0.99 then return L["Another addon is showing the mailbox; TorporSim's mail window stays off"] end
-    local A = _G.C_AddOns
-    for _, n in ipairs(OTHER) do
-        if A and A.IsAddOnLoaded and pc(A.IsAddOnLoaded, n) then return L["Another addon is showing the mailbox; TorporSim's mail window stays off"] end
-    end
+    local why = V.Reason()
+    if why then return why end
+    if not (ns.Swap and ns.Swap.OnScreen(f)) then return L["Another addon is showing the mailbox; TorporSim's mail window stays off"] end
 end
 
 -- move another module's frame into our window while it is open, back where it was when it closes. place(frame, host) anchors it.
@@ -375,7 +371,8 @@ end
 
 if ns.Swap and ns.Swap.Register then
     ns.Swap.Register(V.KEY, { frame = "MailFrame", label = "mailbox", mode = "cover",
-        show = function(mf) V.Show(mf) end, hide = function() V.Hide() end, stepAside = function(mf) return V.StepAside(mf) end,
+        show = function(mf) V.Show(mf) end, hide = function() V.Hide() end, stepAside = function(mf) return V.StepAside(mf) end, reason = V.Reason,
+        others = { "TradeSkillMaster" }, -- TSM stays loaded for prices: ours stands aside only while its mail window has the mailbox
         tip = L["Gamepad mode always uses the game's mailbox. While ours is on, buttons other addons add to the game's mailbox are hidden."] })
 end
 

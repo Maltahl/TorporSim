@@ -240,7 +240,7 @@ local function dayDivider(t) return col(FAINT, "----  " .. date("%A, %B ", t) ..
 local BAR = "|TInterface\\Buttons\\WHITE8X8:12:3:0:0:8:8:0:8:0:8:240:185:56|t "
 
 -- records -> lines { text, r, g, b }. o: layout, icons, levels, timeMode / hour24, convs (combined view), first, words, mentionBar,
--- newSeq, separator
+-- newSeq, separator, dayFirst (a day line before the first record too)
 function V.Render(recs, o)
     o = o or {}
     local out = {}
@@ -260,7 +260,7 @@ function V.Render(recs, o)
             push(rec.text, cr or 1, cg or 1, cb or 1); prev = nil; lastConv = rec.conv
         else
             local day = date("%Y%j", rec.time)
-            if lastDay and day ~= lastDay then push(dayDivider(rec.time)); prev = nil end
+            if (lastDay and day ~= lastDay) or (o.dayFirst and not lastDay) then push(dayDivider(rec.time)); prev = nil end
             lastDay = day
             local head = not (grouped and V.ShouldGroup(prev, rec))
             if head and prev and o.separator == "rule" then push(col("3A2E20", string.rep("-", 40)))

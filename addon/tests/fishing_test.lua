@@ -230,10 +230,19 @@ function T.test_auto_loot_held_until_loot_closed()
     eq(w.temp.autoLootDefault, nil)
 end
 
+function T.test_gamepad_support_on_with_mouse_style_still_sets_soft_target_cvars()
+    local _, F, w = world({ worn = { [16] = POLE } })
+    w.cvars.GamePadEnable = "1"; _G.C_InputInterfaceStyle = { GetCurrentStyle = function() return 0 end }
+    F.OnEvent("UNIT_SPELLCAST_CHANNEL_START", "player")
+    _G.C_InputInterfaceStyle = nil
+    assert(w.temp.SoftTargetInteractRange ~= nil, "mouse style: ours set (gamepad support alone is not gamepad mode)")
+end
+
 function T.test_gamepad_style_leaves_soft_target_cvars()
     local _, F, w = world({ worn = { [16] = POLE } })
-    w.cvars.GamePadEnable = "1"
+    _G.C_InputInterfaceStyle = { GetCurrentStyle = function() return 1 end }
     F.OnEvent("UNIT_SPELLCAST_CHANNEL_START", "player")
+    _G.C_InputInterfaceStyle = nil
     eq(w.temp.SoftTargetInteractRange, nil); eq(w.temp.SoftTargetInteractArc, nil)
     assert(w.temp.autoLootDefault ~= nil, "the other temp values still apply")
 end

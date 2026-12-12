@@ -13,6 +13,8 @@ ns.TrainerView = V
 
 V.FRAME = "ClassTrainerFrame"
 V.UPDATE_FNS = { "ClassTrainerFrame_Update" } -- probe list: every one that exists as a function is post-hooked
+-- Forever (Blizzard_TrainerUI/Mainline): rows live in f.ScrollBox (unnamed, pooled, re-initialised on scroll by this function)
+V.ROW_INIT_FN = "ClassTrainerFrame_InitServiceButton"
 V.ROW_PATTERNS = { "ClassTrainerSkill", "ClassTrainerFrameSkillButton", "ClassTrainerScrollFrameButton" } -- probe list, 1..MAX_ROWS each
 V.MAX_ROWS = 25
 V.TIP_MAX = 8
@@ -108,6 +110,13 @@ local MARK_COLOR = { planned = "|cff40D040", next = "|cffF0B938", skip = "|cff90
 local function frame() local f = _G[V.FRAME]; return type(f) == "table" and f or nil end
 
 local function findRows()
+    local f = frame()
+    local sb = f and f.ScrollBox
+    if type(sb) == "table" and type(sb.ForEachFrame) == "function" then
+        local out = {}
+        pc(sb.ForEachFrame, sb, function(r) out[#out + 1] = r end)
+        if #out > 0 then return out, "ScrollBox" end
+    end
     for _, pat in ipairs(V.ROW_PATTERNS) do
         local out = {}
         for i = 1, V.MAX_ROWS do
@@ -121,6 +130,11 @@ end
 
 -- the service index a visible row stands for: its id, else the scroll offset + its place
 local function indexOf(row, place)
+    if type(row.GetElementData) == "function" then -- a ScrollBox row: its node's data (Blizzard's own InitServiceButton reads it so)
+        local d = pc(row.GetElementData, row)
+        d = type(d) == "table" and (type(d.data) == "table" and d.data or d) or nil
+        return d and tonumber(d.skillIndex) -- nil: a category header row
+    end
     local id = tonumber(pc(row.GetID, row))
     if id and id > 0 then return id end
     local off = 0
@@ -186,6 +200,10 @@ function V.Refresh()
     if p then state.strip.text:SetText(V.SummaryText(p)) end
     local rows = findRows()
     state.rows = rows
+    -- a ScrollBox releases rows when the list shrinks: marks of rows no longer listed go (they hang on the strip, not the row)
+    local listed = {}
+    for _, row in ipairs(rows) do listed[row] = true end
+    for row, m in pairs(state.marks) do if not listed[row] then m.kind, m.spellId = nil, nil; m:Hide() end end
     for place, row in ipairs(rows) do
         local m = markFor(row)
         local rowData = p and pc(row.IsShown, row) ~= false and p.rows[indexOf(row, place)] or nil
@@ -215,6 +233,15 @@ function V.Attach()
         if not state.hooked[name] and type(_G[name]) == "function" and type(_G.hooksecurefunc) == "function" then
             if pcall(_G.hooksecurefunc, name, function() pcall(V.Refresh) end) then state.hooked[name] = true end
         end
+    end
+    -- scrolling re-uses rows for other services: one refresh per frame after the ScrollBox re-initialised its rows
+    if not state.hooked[V.ROW_INIT_FN] and type(_G[V.ROW_INIT_FN]) == "function" and type(_G.hooksecurefunc) == "function" then
+        if pcall(_G.hooksecurefunc, V.ROW_INIT_FN, function()
+            local C = _G.C_Timer
+            if state.queued or not (C and C.After) then return end
+            state.queued = true
+            C.After(0, function() state.queued = false; pcall(V.Refresh) end)
+        end) then state.hooked[V.ROW_INIT_FN] = true end
     end
     if not state.onshow and type(f.HookScript) == "function" then
         state.onshow = pcall(f.HookScript, f, "OnShow", function() pcall(V.Refresh) end)

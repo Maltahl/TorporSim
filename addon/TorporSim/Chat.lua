@@ -423,6 +423,7 @@ local function add(c, rec)
     C.dirtyList = true
     if ns.ChatView and ns.ChatView.OnRecord then pc(ns.ChatView.OnRecord, c, rec) end
     if ns.ChatAlerts and ns.ChatAlerts.OnRecord then pc(ns.ChatAlerts.OnRecord, c, rec) end
+    if ns.GuildChat and ns.GuildChat.OnRecord then pc(ns.GuildChat.OnRecord, c, rec) end -- 4.20.1: the Guild > Chat page redraws
 end
 C.Add = add
 
@@ -928,6 +929,10 @@ local function otherChatAddon()
     if type(f) ~= "function" then return nil end
     for _, n in ipairs(OTHER_CHAT) do if pc(f, n) then return n end end
 end
+function C.ChatAside()
+    local n = otherChatAddon()
+    if n then return string.format(L["Another chat addon (%s) is loaded: TorporSim Chat stays off. Turn it on in Settings > Windows."], n) end
+end
 function C.RegisterSwap()
     if not ns.Swap then return end
     return ns.Swap.Register("chat", { frame = "ChatFrame1", label = L["chat"], mode = "fade",
@@ -943,10 +948,7 @@ function C.RegisterSwap()
             if V and V.Close then pcall(V.Close) end
             C.ShowBlizzard()
         end,
-        stepAside = function()
-            local n = otherChatAddon()
-            if n then return string.format(L["Another chat addon (%s) is loaded: TorporSim Chat stays off. Turn it on in Settings > Windows."], n) end
-        end,
+        stepAside = function() return C.ChatAside() end, reason = function() return C.ChatAside() end,
         tip = L["TorporSim Chat replaces the game's chat window. The game's chat keeps running, hidden, and this box brings it back."] })
 end
 

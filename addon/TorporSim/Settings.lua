@@ -372,7 +372,7 @@ function build()
         if tonumber(wx) then f:SetHeight(f:GetHeight() + wx) end
         -- 4.20: the tracking reminder (ClassHelp.lua) and the secret-value readers (Secrets.lua, Diagnostics part)
         local yoff = (tonumber(extra) or 0) + (tonumber(gx) or 0) + (tonumber(px) or 0) + (tonumber(fx) or 0) + (tonumber(wx) or 0)
-        for _, m in ipairs({ ns.ClassHelp, ns.ClassHud, ns.Secrets, ns.QoL, ns.CVars, ns.Swap, ns.CharTabs, ns.Arrange, ns.UnitFrames, ns.RaidFrames, ns.ClickCast, ns.CastBars, ns.Bars, ns.Cooldowns, ns.MinimapSkin, ns.Threat, ns.TooltipSkin, ns.Nameplates, ns.TrainerView, ns.Auras, ns.Mover, ns.Cursor, ns.FrameRules }) do -- QoL.lua: writs, spam filter, UI switches; Swap.lua (F306): Settings > Windows; Arrange.lua (F216); UnitFrames.lua (F319): Frames > Unit frames
+        for _, m in ipairs({ ns.ClassHelp, ns.ClassHud, ns.Secrets, ns.QoL, ns.CVars, ns.Swap, ns.CharTabs, ns.Arrange, ns.UnitFrames, ns.RaidFrames, ns.ClickCast, ns.CastBars, ns.Bars, ns.Cooldowns, ns.MinimapSkin, ns.Threat, ns.TooltipSkin, ns.Nameplates, ns.TrainerView, ns.Auras, ns.Mover, ns.Cursor, ns.FrameRules, ns.ItemScan }) do -- QoL.lua: writs, spam filter, UI switches; Swap.lua (F306): Settings > Windows; Arrange.lua (F216); UnitFrames.lua (F319): Frames > Unit frames
             local hx = m and m.SettingsRows and select(2, pcall(m.SettingsRows, f, -50 - #CHECKS * 26 - 140 - yoff))
             if tonumber(hx) then f:SetHeight(f:GetHeight() + hx); yoff = yoff + hx end
         end

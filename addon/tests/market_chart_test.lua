@@ -172,7 +172,7 @@ function T.test_grid_rows_full_and_compact()
     assert(#g == 3, "no TSM row without TSM")
     m.tsm = { market = 34, historical = 30 }
     local c = M.Grid(m, true, NOW)
-    assert(#c == 4 and c[1][2] == "24 in 2" and c[2][1] == "Market" and M.Plain(c[2][2]) == "4.2s" and c[4][1] == "TSM mkt" and M.Plain(c[4][4]) == "30c")
+    assert(#c == 4 and c[1][2] == "24" and c[2][1] == "Market" and M.Plain(c[2][2]) == "4.2s" and c[4][1] == "TSM mkt" and M.Plain(c[4][4]) == "30c")
     local none = M.Grid({}, false, NOW)
     assert(none[1][2] == "-" and none[3][4] == "needs 2 scans", "nothing known: dashes; one scan: no trend yet")
 end
@@ -472,8 +472,8 @@ function T.test_flips_cuts_direction_cap_stale()
     assert(M.Flip({ key = "Neutral", min = 10, at = NOW }, { key = "Alliance", mv = 100, qty = 2, at = NOW }, NOW).warn:find("under 3"))
     assert(M.Flip({ key = "Neutral", min = 10, at = NOW - 49 * H }, { key = "Alliance", mv = 100, qty = 9, at = NOW }, NOW).warn == "scan 2d old")
     -- the list: direction, unflagged first, missing scan
-    local fac = { ah = "Alliance", at = NOW, items = { [1] = { min = 300, mv = 100, qty = 9 }, [2] = { min = 50, mv = 60, qty = 9 }, [3] = { min = 300, mv = 400, qty = 1 } } }
-    local neu = { ah = "Neutral", at = NOW, items = { [1] = { min = 40, mv = 45, qty = 9 }, [2] = { min = 90, mv = 200, qty = 9 }, [3] = { min = 10, mv = 20, qty = 9 } } }
+    local fac = { ah = "Alliance", at = NOW, items = { [1] = { min = 300, mv = 100, qty = 9, s = 3 }, [2] = { min = 50, mv = 60, qty = 9, s = 3 }, [3] = { min = 300, mv = 400, qty = 1, s = 3 } } }
+    local neu = { ah = "Neutral", at = NOW, items = { [1] = { min = 40, mv = 45, qty = 9, s = 3 }, [2] = { min = 90, mv = 200, qty = 9, s = 3 }, [3] = { min = 10, mv = 20, qty = 9, s = 3 } } }
     local all = M.Flips(fac, neu, { t = NOW })
     assert(#all == 3 and all[1].id == 2 and all[1].buy == "Alliance" and all[2].id == 1 and all[2].buy == "Neutral" and all[3].id == 3 and all[3].warn, #all)
     local one = M.Flips(fac, neu, { t = NOW, dir = "toNeu" })

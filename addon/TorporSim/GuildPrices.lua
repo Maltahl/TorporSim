@@ -169,13 +169,27 @@ function GP.Feed()
     return n
 end
 
+-- items through Market's RMT guard (4.20.1): a gold seller's listing is never shared as a guild price; items over the cap go,
+-- the rest carry their guarded lowest and market value. No Market or no scan of that AH: items unchanged
+function GP.Sane(ah, items)
+    local M, A = ns.Market, ns.AH
+    local st = M and M.GuardedAt and A and A.Latest and pc(A.Latest, ah)
+    if type(st) ~= "table" or type(items) ~= "table" then return items end
+    local out = {}
+    for id, it in pairs(items) do
+        local g = num(id) and pc(M.GuardedAt, st, num(id))
+        if type(g) ~= "table" then out[id] = it
+        elseif g.min then out[id] = { min = g.min, mv = g.mv or g.median, qty = type(it) == "table" and it.qty or nil } end
+    end
+    return out
+end
 -- queues one scan's prices; replaces what still waits for that AH. full: no delta (a catch-up pull). -> items queued
 function GP.Share(ah, items, at, full)
     if not consent() or not AHC[ah] or not num(at) then return 0 end
     local keep = {}
     for _, m in ipairs(GP.out) do if m.ah ~= ah then keep[#keep + 1] = m end end
     GP.out = keep
-    local list = GP.Delta(not full and GP.known[ah] or nil, items, GP.TOP_N)
+    local list = GP.Delta(not full and GP.known[ah] or nil, GP.Sane(ah, items), GP.TOP_N)
     for _, f in ipairs(GP.Encode(ah, at, list)) do f.ah = ah; GP.out[#GP.out + 1] = f end
     GP.Feed()
     return #list

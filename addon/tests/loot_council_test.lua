@@ -75,7 +75,7 @@ function T.test_council_is_off_until_switched_on_and_voting_needs_an_officer()
     R.SetCouncil(true)
     eq(R.CouncilOn(), true)
     eq(R.CouncilVote(1001, "Bo Fox"), true)
-    eq(#sent, 1); eq(sent[1][1], "C"); eq(sent[1][2], "1001=Bo Fox")
+    eq(#sent, 1); eq(sent[1][1], R.COUNCIL_KIND); eq(sent[1][2], "1001=Bo Fox")
     eq(R.CouncilVote(1001, "Cy Wolf"), true, "changing a vote replaces it")
     eq(sent[2][2], "1001=Cy Wolf")
     local _, R2 = setup({ leads = {} })
@@ -87,24 +87,24 @@ end
 function T.test_received_votes_count_only_from_officers_and_replace_the_senders_old_ones()
     local _, R, h = setup()
     R.SetCouncil(true)
-    assert(h.C, "lane handler registered")
-    h.C("Aki Bear", "1001=Bo Fox")
-    h.C("Bo Fox", "1001=Bo Fox") -- not an officer
-    h.C("Nobody Here", "1001=Bo Fox") -- not in the group
+    assert(h[R.COUNCIL_KIND], "lane handler registered")
+    h[R.COUNCIL_KIND]("Aki Bear", "1001=Bo Fox")
+    h[R.COUNCIL_KIND]("Bo Fox", "1001=Bo Fox") -- not an officer
+    h[R.COUNCIL_KIND]("Nobody Here", "1001=Bo Fox") -- not in the group
     local t = R.CouncilTally(R.CouncilVotes(1001))
     eq(t.total, 1); eq(t.top, "Bo Fox")
-    h.C("Aki Bear", "1001=Cy Wolf")
+    h[R.COUNCIL_KIND]("Aki Bear", "1001=Cy Wolf")
     t = R.CouncilTally(R.CouncilVotes(1001))
     eq(t.total, 1); eq(t.top, "Cy Wolf", "the sender's body is their whole state")
     R.SetCouncil(false)
-    h.C("Aki Bear", "1001=Bo Fox")
+    h[R.COUNCIL_KIND]("Aki Bear", "1001=Bo Fox")
     eq(R.CouncilTally(R.CouncilVotes(1001)).total, 0, "off: cleared and ignored")
 end
 
 function T.test_voter_and_item_caps_hold()
     local _, R, h = setup({ leads = (function() local t = {} for i = 1, 60 do t["V" .. i] = true end return t end)() })
     R.SetCouncil(true)
-    for i = 1, 60 do h.C("V" .. i, "1001=Bo Fox") end
+    for i = 1, 60 do h[R.COUNCIL_KIND]("V" .. i, "1001=Bo Fox") end
     assert(R.CouncilTally(R.CouncilVotes(1001)).total <= 40, "voter cap")
 end
 
@@ -113,7 +113,7 @@ function T.test_master_looter_rows_show_the_council_and_the_vote_click()
     local plain = R.MLRows()
     for _, r in ipairs(plain) do assert(not r.text:find("Council"), "off: no council rows") end
     R.SetCouncil(true)
-    h.C("Aki Bear", "1001=Bo Fox")
+    h[R.COUNCIL_KIND]("Aki Bear", "1001=Bo Fox")
     R.CouncilVote(1001, "Bo Fox")
     local rows = R.MLRows()
     local council, bo
@@ -155,7 +155,7 @@ end
 function T.test_votes_of_someone_who_lost_the_officer_role_or_left_stop_counting()
     local ns, R, h = setup()
     R.SetCouncil(true)
-    h.C("Aki Bear", "1001=Bo Fox")
+    h[R.COUNCIL_KIND]("Aki Bear", "1001=Bo Fox")
     eq(R.CouncilTally(R.CouncilVotes(1001)).total, 1)
     -- Aki loses assistant
     ns.RaidHelp.Lead = function() return false end
@@ -165,11 +165,11 @@ end
 function T.test_a_give_closes_that_items_vote_and_leaving_the_group_resets()
     local ns, R, h = setup()
     R.SetCouncil(true)
-    h.C("Aki Bear", "1001=Bo Fox")
+    h[R.COUNCIL_KIND]("Aki Bear", "1001=Bo Fox")
     _G.GiveMasterLoot = function() end
     eq(R.GiveClick(1, 2, slots[1].link, "Bo Fox"), true)
     eq(R.CouncilTally(R.CouncilVotes(1001)).total, 0, "the drop is decided: its votes are gone")
-    h.C("Aki Bear", "1001=Bo Fox")
+    h[R.COUNCIL_KIND]("Aki Bear", "1001=Bo Fox")
     R.OnEvent("GROUP_LEFT")
     eq(R.CouncilTally(R.CouncilVotes(1001)).total, 0, "left the group: reset")
 end
@@ -179,10 +179,10 @@ function T.test_switching_off_withdraws_my_votes_and_drops_held_messages()
     R.SetCouncil(true)
     R.CouncilVote(1001, "Bo Fox")
     local lane = ns.RaidHelp.Lane
-    lane.pending = { C = "1001=Bo Fox" }
+    lane.pending = { [R.COUNCIL_KIND] = "1001=Bo Fox" }
     R.SetCouncil(false)
-    eq(sent[#sent][1], "C"); eq(sent[#sent][2], "", "peers are told to forget my seat")
-    eq(lane.pending.C, nil, "no held vote goes out later")
+    eq(sent[#sent][1], R.COUNCIL_KIND); eq(sent[#sent][2], "", "peers are told to forget my seat")
+    eq(lane.pending[R.COUNCIL_KIND], nil, "no held vote goes out later")
 end
 
 function T.test_shift_click_without_a_vote_row_never_gives()
@@ -194,6 +194,21 @@ function T.test_shift_click_without_a_vote_row_never_gives()
     eq(R.RowAction({ give = {}, vote = {} }, false), "give")
     R.SetCouncil(false)
     eq(R.RowAction({ give = {} }, true), "give", "council off: Shift is an ordinary click")
+end
+
+-- the raid lane (RaidHelp.lua) already carries cooldown shares on kind "C", versions on "V", plans on "P"/"B", kicks on "K": the council
+-- must not take one of them (it overwrote the cooldown handler and the pending slot). Real RaidHelp, real Rolls.
+function T.test_council_kind_does_not_collide_with_the_raid_lane()
+    setup()
+    _G.CreateFrame = nil
+    local ns = Mock.load("Json", "Settings", "Export", "Tools", "History", "RaidHelp", "Rolls")
+    local R, lane = ns.Rolls, ns.RaidHelp.Lane
+    local got
+    ns.Raid = { Cds = { OnShared = function(_, body) got = body end } }
+    assert(lane.handlers[R.COUNCIL_KIND], "council handler registered on the real lane")
+    assert(R.COUNCIL_KIND ~= "C" and R.COUNCIL_KIND ~= "V" and R.COUNCIL_KIND ~= "P" and R.COUNCIL_KIND ~= "B" and R.COUNCIL_KIND ~= "K", "own kind")
+    lane.handlers.C("Aki Bear", "cooldown body")
+    eq(got, "cooldown body", "cooldown shares still reach Raid.Cds")
 end
 
 local MINE = { "GetLootMethod", "GiveMasterLoot", "GetMasterLootCandidate", "GetNumLootItems", "GetLootSlotLink", "GetLootSlotType", "UnitIsUnit",

@@ -99,6 +99,33 @@ function T.test_attach_hooks_update_fn_only_and_marks_rows()
     assert(_G.TorporSimDB.trainerView.seen, "frame seen once: remembered")
 end
 
+-- 4.20.1: Forever's ClassTrainerFrame (Blizzard_TrainerUI/Mainline) lists services in a tree ScrollBox: unnamed pooled rows, the service
+-- index in the row's element data (node.data.skillIndex), category header rows without one; rows are re-initialised on scroll
+-- (ClassTrainerFrame_InitServiceButton). The marks must follow those rows.
+function T.test_forever_scrollbox_rows_get_marks()
+    local ns, V = setup()
+    local f = _G.CreateFrame("Frame", "ClassTrainerFrame", _G.UIParent); f:Show()
+    local rows = {}
+    local function row(data) local r = _G.CreateFrame("Button", nil, f); r:Show(); r.GetElementData = function() return { data = data } end; rows[#rows + 1] = r; return r end
+    row({ categoryInfo = { name = "Holy" } }); row({ skillIndex = 2 }); row({ skillIndex = 3 }); row({ skillIndex = 4 })
+    f.ScrollBox = { ForEachFrame = function(_, fn) for _, r in ipairs(rows) do fn(r) end end }
+    _G.ClassTrainerFrame_Update = function() end
+    _G.ClassTrainerFrame_InitServiceButton = function(btn, data) btn.GetElementData = function() return data end end
+    eq(V.Attach(), true)
+    assert(V.MarkFor(2) and V.MarkFor(2):IsShown(), "row for service 2 marked"); eq(V.MarkFor(2).kind, "planned")
+    eq(V.MarkFor(4).kind, "next")
+    eq(V.Probe().rows, 4)
+    -- scrolling: the pool re-uses the row of service 2 for service 3's neighbour 4... and back
+    _G.ClassTrainerFrame_InitServiceButton(rows[2], { data = { skillIndex = 4 } }); _G.ClassTrainerFrame_InitServiceButton(rows[4], { data = { skillIndex = 2 } })
+    W.Advance(0.1)
+    eq(V.MarkFor(2).kind, "planned"); eq(V.MarkFor(4).kind, "next")
+    assert(V.MarkFor(2) == V.state.marks[rows[4]], "the mark moved with the re-used row")
+    -- the list shrinks (a category collapsed): the pool releases a row; its mark must not stay on screen
+    local gone = table.remove(rows, 2)
+    _G.ClassTrainerFrame_InitServiceButton(rows[2], { data = { skillIndex = 3 } }); W.Advance(0.1)
+    eq(V.state.marks[gone]:IsShown(), false, "a released row's mark is hidden")
+end
+
 function T.test_no_frame_is_a_quiet_noop()
     local ns, V = setup()
     eq(V.Attach(), false)

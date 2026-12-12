@@ -55,7 +55,7 @@ function F.Begin()
         zone = pc(_G.GetRealZoneText), at = (_G.time or os.time)(), dmg = 0, white = 0, wf = 0 }
     rows, nrows = {}, 0
     if not F.frame then return end
-    if ns.Compat.CombatLogReader() then pc(F.frame.RegisterEvent, F.frame, "COMBAT_LOG_EVENT_UNFILTERED")
+    if ns.Compat.CombatLogReader() and not ns.Compat.CallbackOnly("COMBAT_LOG_EVENT_UNFILTERED") then pc(F.frame.RegisterEvent, F.frame, "COMBAT_LOG_EVENT_UNFILTERED")
     else pc(F.frame.RegisterEvent, F.frame, "UNIT_COMBAT") end
 end
 

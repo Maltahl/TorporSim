@@ -1287,10 +1287,11 @@ end
 
 ---------------------------------------------------------------- loot council voting (4.20, F346; optional raid mode, off by default)
 -- Officers (group leader / assistants) vote for one candidate per drop; each voter's body is their whole state ("1001=Name;1002=Name"), sent
--- on the raid lane of RaidHelp.lua (kind "C"): that lane holds the message while chat messaging is locked and sends it after the fight. Only
+-- on the raid lane of RaidHelp.lua (kind "O"): that lane holds the message while chat messaging is locked and sends it after the fight. Only
 -- votes from officers who are in my group count. The tally feeds the master looter panel (a council line per item and a [n] on each candidate
 -- row); the give stays the looter's own click. Votes live in memory for this session only (nothing is saved or uploaded); names are group members.
 local C_ITEMS, C_VOTERS, C_NAME = 16, 40, 40
+R.COUNCIL_KIND = "O" -- the lane kinds in use: K kicks, C cooldown shares, V versions, P prep, B blessings (RaidHelp.lua, Raid.lua, Blessings.lua): never reuse one
 local cvotes, cmine, corder = {}, {}, {} -- [itemId] = { [voter] = name }; mine = { [itemId] = name }; item ids in the order first seen
 local lane
 local function cchar() if type(_G.TorporSimCharDB) ~= "table" then _G.TorporSimCharDB = {} end return _G.TorporSimCharDB end
@@ -1303,8 +1304,8 @@ function R.SetCouncil(on)
         R.CouncilReset()
         local ln = lane()
         if ln then
-            if ln.pending then ln.pending.C = nil end -- a vote held during lockdown must not go out after "off"
-            if had and ln.Send then ln.Send("C", "") end -- peers forget my seat
+            if ln.pending then ln.pending[R.COUNCIL_KIND] = nil end -- a vote held during lockdown must not go out after "off"
+            if had and ln.Send then ln.Send(R.COUNCIL_KIND, "") end -- peers forget my seat
         end
     end
     return true
@@ -1377,7 +1378,7 @@ function R.CouncilVote(itemId, name)
     local me = unitName("player")
     if me then seat[me] = name end
     local ln = lane()
-    if ln and ln.Send then ln.Send("C", R.CouncilEncode(cmine)) end
+    if ln and ln.Send then ln.Send(R.COUNCIL_KIND, R.CouncilEncode(cmine)) end
     return true
 end
 local function onCouncilBody(sender, body)
@@ -1401,7 +1402,7 @@ function R.RowAction(row, shift)
 end
 function R.CouncilRegister()
     local ln = lane()
-    if ln and ln.handlers then ln.handlers.C = onCouncilBody end
+    if ln and ln.handlers then ln.handlers[R.COUNCIL_KIND] = onCouncilBody end
 end
 R.CouncilRegister()
 -- the panel rows of one loot item: the council line (nil when the mode is off)

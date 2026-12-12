@@ -89,8 +89,9 @@ function A.Other(st)
 end
 
 ---------------------------------------------------------------- aggregation
--- one auction row: acc[id] = {qty = all listed, bq = qty with a buyout, p = {{unit, count}}}
-function A.Add(acc, id, count, buyout)
+-- one auction row: acc[id] = {qty = all listed, bq = qty with a buyout, p = {{unit, count}}, ns = distinct sellers of the priced
+-- rows (4.20.1, the RMT guard: one seller's listings never set a flip's sell price); owner: the seller's name, nil when unknown
+function A.Add(acc, id, count, buyout, owner)
     if type(id) ~= "string" or not id:find("^%d+:%-?%d+$") then id = Safe(id) end -- "id:suffix" keys (F390) stay strings
     count, buyout = Safe(count), Safe(buyout)
     if not id or (type(id) == "number" and id <= 0) or not count or count <= 0 then return end
@@ -100,6 +101,11 @@ function A.Add(acc, id, count, buyout)
     if buyout and buyout > 0 then
         e.p[#e.p + 1] = { math.floor(buyout / count + 0.5), count }
         e.bq = e.bq + count
+        owner = NS(owner)
+        if type(owner) == "string" and owner ~= "" then
+            e.o = e.o or {}
+            if not e.o[owner] then e.o[owner] = true; e.ns = (e.ns or 0) + 1 end
+        end
     end
 end
 
@@ -125,7 +131,7 @@ function A.Summarize(acc)
                 got, sum = got + take, sum + take * x[1]
                 if got >= want then break end
             end
-            out[id] = { min = e.p[1][1], median = mid, qty = e.qty, mv = math.floor(sum / got + 0.5), n = #e.p }
+            out[id] = { min = e.p[1][1], median = mid, qty = e.qty, mv = math.floor(sum / got + 0.5), n = #e.p, s = e.ns }
             local d = {}
             for _, x in ipairs(e.p) do
                 if d[#d - 1] == x[1] then d[#d] = d[#d] + x[2]
@@ -326,7 +332,7 @@ end
 -- count, stack buyout, itemId, suffix of row i (1-based). F390: a random-suffix item (itemKey.itemSuffix, or the 7th field of the
 -- replicate row's link) is also priced under its own "id:suffix" key (st.sfx); the plain item row stays every listing of the item.
 local function row(m, i)
-    local _, ok, count, buyout, id -- local `_`: writing the global one taints
+    local _, ok, count, buyout, id, owner -- local `_`: writing the global one taints
     if m == "browse" then
         local r = scan and scan.rows and scan.rows[i]
         if type(r) == "table" and type(r.itemKey) == "table" then
@@ -335,7 +341,7 @@ local function row(m, i)
         end
         return
     end
-    ok, _, _, count, _, _, _, _, _, _, buyout, _, _, _, _, _, _, id = pcall(_G.C_AuctionHouse.GetReplicateItemInfo, i - 1)
+    ok, _, _, count, _, _, _, _, _, _, buyout, _, _, _, owner, _, _, id = pcall(_G.C_AuctionHouse.GetReplicateItemInfo, i - 1)
     if not ok then return end
     local sfx
     if type(_G.C_AuctionHouse.GetReplicateItemLink) == "function" then
@@ -343,7 +349,7 @@ local function row(m, i)
         local PH = ns.PriceHistory
         if okl and PH and PH.SuffixOfLink then sfx = PH.SuffixOfLink(NS(link)) end
     end
-    return count, buyout, id, sfx
+    return count, buyout, id, sfx, owner
 end
 
 function A.Finish()
@@ -383,8 +389,8 @@ function A.Step()
     s.readAt = s.readAt or now()
     local last = math.min(s.total, s.i + BATCH)
     for i = s.i + 1, last do
-        local count, buyout, id, sfx = row(s.mode, i)
-        A.Add(s.acc, id, count, buyout)
+        local count, buyout, id, sfx, owner = row(s.mode, i)
+        A.Add(s.acc, id, count, buyout, owner)
         sfx = Safe(sfx)
         local PH = ns.PriceHistory
         if sfx and sfx ~= 0 and Safe(id) and Safe(count) and PH and PH.Key then
@@ -438,6 +444,8 @@ function A.Progress(t)
     if b and t - b.at < A.DONE_SHOW and b.till > t then
         return { frac = 0, alpha = 1, text = string.format(L["Scan available in %s"], mmss(b.till - t)) }
     end
+    local IS = ns.ItemScan -- 4.20.1 "Scan server": the same bar, with Pause and Stop (onPause / onCancel), after the AH's own lines
+    return IS and IS.Progress and IS.Progress() or nil
 end
 function A.Cancel()
     if not scan then return end
@@ -457,12 +465,16 @@ function A.ProgressBar(parent, w)
     local body = _G.CreateFrame("Frame", nil, f); body:SetAllPoints()
     local bg = T.Fill(body, T.C.bg, "BACKGROUND"); bg:SetAllPoints()
     local bar = T.Bar(body, w or 300, 16); bar:SetPoint("LEFT", 0, 0); bar:SetPoint("RIGHT", -70, 0)
-    local txt = body:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); txt:SetPoint("LEFT", bar, "LEFT", 6, 0); txt:SetPoint("RIGHT", bar, "RIGHT", -6, 0)
+    -- on the bar, not on body: the bar is a child frame and draws over body's own regions (the text was hidden under the track)
+    local txt = bar:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall"); txt:SetPoint("LEFT", bar, "LEFT", 6, 0); txt:SetPoint("RIGHT", bar, "RIGHT", -6, 0)
     txt:SetJustifyH("LEFT"); txt:SetWordWrap(false)
-    local cancel = T.Button(body, L["Cancel"], 64, function() A.Cancel() end, false, 18); cancel:SetPoint("RIGHT", 0, 0)
+    local cancel = T.Button(body, L["Cancel"], 64, function() if f.p and f.p.onCancel then f.p.onCancel() else A.Cancel() end; A.PaintBars() end, false, 18)
+    cancel:SetPoint("RIGHT", 0, 0)
+    local pause = T.Button(body, L["Pause"], 64, function() if f.p and f.p.onPause then f.p.onPause() end; A.PaintBars() end, false, 18) -- item scan only
+    pause:SetPoint("RIGHT", cancel, "LEFT", -4, 0); pause:Hide()
     function f.Paint(_, t)
         local p = A.Progress(t)
-        f.shown = p and true or false
+        f.shown, f.p = p and true or false, p
         if not p then body:Hide(); return end
         body:Show(); body:SetAlpha(p.alpha or 1)
         if p.pulse then -- no count yet: a fill that moves (indeterminate)
@@ -471,8 +483,11 @@ function A.ProgressBar(parent, w)
         else bar:Set(p.frac or 0, 1) end
         txt:SetText(p.text)
         cancel:SetShown(p.cancel and true or false)
+        pause:SetShown(p.onPause and true or false)
+        if p.onPause then pause:SetText(p.paused and L["Resume"] or L["Pause"]); cancel:SetText(L["Stop"]) else cancel:SetText(L["Cancel"]) end
+        bar:SetPoint("RIGHT", p.onPause and -138 or -70, 0)
     end
-    f.body, f.txt = body, txt
+    f.body, f.txt, f.pause, f.cancel = body, txt, pause, cancel
     local acc = 0
     f:SetScript("OnUpdate", function(_, dt) acc = acc + (dt or 0); if acc >= 0.1 then acc = 0; pcall(f.Paint, f) end end)
     A.bars[#A.bars + 1] = f

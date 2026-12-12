@@ -15,6 +15,7 @@ local function setup()
     _G.C_Club = nil
     _G.InCombatLockdown = function() return false end
     _G.C_ChatInfo = nil
+    _G.IsInGuild = function() return true end
     local ns = Mock.load("Json", "Settings", "Export", "Tools", "GuildChat")
     return ns, ns.GuildChat
 end
@@ -214,11 +215,14 @@ function T.test_page_whisper_tabs_and_paste_pad()
     GC.OnEvent("CHAT_MSG_WHISPER", "hello there", "Bo-Realm") -- before the page exists: recorded, tab opens later
     built[2](frame())
     local v = GC.view
-    assert(v.sel == "guild" and v.tb[1].key == "guild" and v.tb[2].key == "bo" and v.tb[2].GetText():find("Bo", 1, true) and v.tb[2].GetText():find("(1)", 1, true), tostring(v.tb[2].GetText()))
+    local function entry(key) for _, e in ipairs(v.railRows) do if e.key == key then return e end end end
+    assert(v.sel == "guild" and v.railRows[1].key == "guild" and entry("w:bo") and entry("w:bo").label == "Bo" and entry("w:bo").unread == 1)
     GC.OnEvent("CHAT_MSG_WHISPER", "again", "Bo-Realm")
-    assert(v.tb[2].GetText():find("(2)", 1, true), "unread count on the tab")
-    v.tb[2].scripts.OnClick(v.tb[2], "LeftButton")
-    assert(v.sel == "bo" and v.chat.msgs[1]:find("hello there", 1, true) and v.chat.msgs[2]:find("again", 1, true))
+    assert(entry("w:bo").unread == 2, "unread count on the rail entry")
+    GC.Select("w:bo")
+    assert(v.sel == "w:bo" and entry("w:bo").unread == 0)
+    local all = table.concat(v.chat.msgs, "\n")
+    assert(all:find("hello there", 1, true) and all:find("again", 1, true), all)
     -- paste pad: three lines -> one per Enter, as whispers to the selected conversation
     v.input.text = "one\ntwo\nthree"
     v.input.scripts.OnEnterPressed(v.input)
@@ -234,7 +238,7 @@ function T.test_page_whisper_tabs_and_paste_pad()
     -- a plain line is sent as typed; right-click closes the tab and shows the guild tab
     v.input.text = "plain"; v.input.scripts.OnEnterPressed(v.input)
     assert(#sent == 3 and sent[3][1] == "plain" and sent[3][3] == "Bo-Realm")
-    v.tb[2].scripts.OnClick(v.tb[2], "RightButton")
+    GC.CloseWhisper("bo") -- the rail's right-click
     assert(v.sel == "guild" and #GC.Tabs() == 0)
     v.input.text = "to guild"; v.input.scripts.OnEnterPressed(v.input)
     assert(sent[4][2] == "GUILD")
@@ -277,14 +281,14 @@ function T.test_whisper_never_falls_back_to_guild()
     GC.OnEvent("CHAT_MSG_WHISPER", "hi", "Bo")
     built[2](frame())
     local v = GC.view
-    GC.Select("bo")
+    GC.Select("w:bo")
     ns.Settings.Set("keepWhispers", false) -- the saved conversation is no longer in the store the view reads
     v.input.text = "private words"; v.input.scripts.OnEnterPressed(v.input)
     assert(#sent == 0, "nothing posted to guild")
     assert(v.sel == "guild" and v.input.text == "" and GC.PadLeft() == 0 and v.status.text:find("gone", 1, true), tostring(v.status.text))
     v.input.scripts.OnEnterPressed(v.input) -- the next Enter has nothing left to send to guild
     assert(#sent == 0, "private text never reaches guild")
-    GC.Select("bo"); v.sel = "bo"
+    GC.Select("w:bo"); v.sel = "w:bo"
     v.input.text = "a\nb"; v.input.scripts.OnEnterPressed(v.input)
     assert(#sent == 0 and GC.PadLeft() == 0, "paste path too")
     assert(GC.PadLoad("x\ny", "WHISPER", nil) == nil and GC.PadLeft() == 0, "a whisper pad needs a target")
@@ -353,7 +357,7 @@ function T.test_closing_tab_or_clear_drops_pending_paste()
     local sent = {}
     GC, v = nil, nil
     GC, v = page(ns, sent)
-    GC.Select("bo")
+    GC.Select("w:bo")
     v.input.text = "one\ntwo\nthree"; v.input.scripts.OnEnterPressed(v.input)
     assert(#sent == 1 and GC.PadLeft() == 2)
     GC.CloseWhisper("bo")
@@ -361,7 +365,7 @@ function T.test_closing_tab_or_clear_drops_pending_paste()
     v.input.text = "x"; v.input.scripts.OnEnterPressed(v.input)
     assert(#sent == 2 and sent[2][2] == "GUILD")
     -- clear history likewise
-    GC.OnEvent("CHAT_MSG_WHISPER", "hi", "Bo"); GC.Select("bo")
+    GC.OnEvent("CHAT_MSG_WHISPER", "hi", "Bo"); GC.Select("w:bo")
     v.input.text = "a\nb"; v.input.scripts.OnEnterPressed(v.input)
     GC.WClear()
     assert(GC.PadLeft() == 0 and v.input.text == "" and v.sel == "guild")

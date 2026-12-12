@@ -1017,6 +1017,7 @@ local CMDS = {
     if not ns.Diagnostics then return print(L["Not loaded"]) end
     return ns.Diagnostics.ItemProbeCommand()
   end },
+  { "Settings", { "items" }, "/tsim items [pause|stop|status]", "scan server: read every item from the game server for the guild site (4.20.1)", loaded("ItemScan", function(m, r) return m.Command(r) end) },
   { "Settings", { "tabs" }, "/tsim tabs", "reset hidden/moved tabs", function() return UI.ResetTabs() end },
   { "Settings", { "minimap" }, "/tsim minimap", "show/hide the minimap button", function() toggleMinimap(); if UI.optMap then UI.optMap:SetChecked(ui().minimap) end end },
   { "Settings", { "probe" }, "/tsim probe [threat]", "check client APIs; threat: log 10 s of group threat reads for the owner (F199)", function(r)

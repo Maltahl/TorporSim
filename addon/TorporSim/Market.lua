@@ -184,7 +184,10 @@ function M.Series(id, siteOnly, fine, st, noSite)
     local out = {}
     for _, p in pairs(by) do out[#out + 1] = p end
     table.sort(out, function(a, b) return a[1] < b[1] end)
-    return out
+    -- the RMT guard (M.Guarded, 4.20.1): every reader of the series (tooltip, sparkline, M.Price, crafts, deals) sees no point
+    -- over the item's cap
+    if st == nil then local A = ns.AH; st = A and A.Latest and A.Latest() end
+    return (M.SaneSeries(out, M.CapOf(st, id)))
 end
 -- {last, ma7, ma30, low30, high30, change7 (%), qtyChange (% of listed quantity vs 7 days ago), n}
 function M.Stats(ser)
@@ -227,9 +230,8 @@ function M.PriceAt(id, key)
     local mine = A and A.Mine and A.Mine() or nil
     local st = A and A.Latest and A.Latest(key or mine) or false
     if not key or key == mine then local s = M.Stats(M.Series(id, nil, nil, st)); return s and s.last or nil end
-    local h = st and type(st.hist) == "table" and st.hist[id]
-    local p = type(h) == "table" and h[#h]
-    return type(p) == "table" and (num(p[5]) or num(p[3])) or nil
+    local g = st and M.GuardedAt(st, num(id), true) -- its newest point, through the RMT guard
+    return g and (g.mv or g.median) or nil
 end
 -- F296 the AH view's note when no other source names itself: the Blizzard feed's line of that house (Alliance or Blackwater; the feed has no
 -- Horde) | nil (no feed data: blank). Never another house's price under this one's name.
@@ -334,6 +336,16 @@ function M.XTicks(d0, d1, n)
     for k = 1, n do
         local d = d0 + (d1 - d0) * k / (n + 1)
         out[k] = { d = d, text = f(d1 - d0 > 2 and "!%d %b" or "!%H:%M", math.floor(d * DAY + 0.5)) }
+    end
+    return out
+end
+-- which x tick labels fit: spans {{centre, width}} between lx (the first label's right edge) and rx (the last one's left edge);
+-- a tick stays only when it is gap px clear of both and of the tick kept before it -> the kept indexes
+function M.FitTicks(spans, lx, rx, gap)
+    local out, edge = {}, lx
+    for i, t in ipairs(spans or {}) do
+        local a, b = t[1] - t[2] / 2, t[1] + t[2] / 2
+        if a >= edge + gap and b <= rx - gap then out[#out + 1] = i; edge = b end
     end
     return out
 end
@@ -471,7 +483,7 @@ function M.Stock(id)
 end
 -- lines for an item tooltip; shift adds 30-day average, stock, seller speed and vendor hint. {} when nothing is known.
 function M.TipLines(id, shift)
-    local ser = M.Series(id)
+    local ser = M.Series(id) -- through the RMT guard (M.Series)
     local st = M.Stats(ser)
     if not st then return {} end
     local out = { "|cffF0B938TorporSim|r " .. L["Market"] .. " " .. M.Coin(st.last) .. (M.Trend(st.change7) and ("  " .. M.Trend(st.change7)) or "") }
@@ -807,14 +819,25 @@ function M.PriceChart(parent, w, h, compact)
             if low and not single then tx(GREEN, 1, X(low[1]) - 3.5, Y(low[2]) - 3.5, 7, 7) end
             for i, r in ipairs(rl) do plated(r.text, r.c, ys[i]) end
             if (#mv2 > 0 or #lb2 > 0) and name2 then label(string.format(L["dotted: %s"], name2), MUTED, "TOPLEFT", x0 + 2, y1) end
+            -- x labels (owner 2026-12-12: "06 Dec12 Dec 05:51" and "Next scan adds a p09 Dec 00:53" ran together): the first and last
+            -- always; the last without its time when both do not fit; a tick label only when it clears its neighbours (M.FitTicks)
             local a, b = M.XLabels(d0, d1)
-            if single then label(L["Next scan adds a point"], MUTED, "BOTTOMLEFT", x0, 0)
-            else label(a, MUTED, "BOTTOMLEFT", x0, 0) end
-            label(b, MUTED, "BOTTOMRIGHT", x1, 0)
-            if not single then -- ticks between the first and last date: 4 when wide, 3, 1 in a narrow detail (Shopping at 840 px), else none
-                for _, t in ipairs(M.XTicks(d0, d1, M.TickCount(x1 - x0))) do
-                    tx(MUTED, 0.4, X(t.d), y0 - 3, 1, 3)
-                    label(t.text, MUTED, "BOTTOM", X(t.d), 0)
+            local function wid(t) return tonumber(pc(t.GetStringWidth, t)) or #M.Plain(t:GetText() or "") * 5 end
+            local lb = label(b, MUTED, "BOTTOMRIGHT", x1, 0)
+            if single then -- one scan: the note inside the plot's top left, away from the axis
+                label(L["Next scan adds a point"], MUTED, "TOPLEFT", x0 + 2, y1 - 2)
+            else
+                local la = label(a, MUTED, "BOTTOMLEFT", x0, 0)
+                if x0 + wid(la) + 10 > x1 - wid(lb) then lb:SetText((_G.date or os.date)("!%d %b", math.floor(d1 * DAY + 0.5))) end
+                if x0 + wid(la) + 10 > x1 - wid(lb) then la:Hide() end
+                local lx, rx = la:IsShown() and x0 + wid(la) or x0, x1 - wid(lb)
+                local ticks, spans = M.XTicks(d0, d1, M.TickCount(x1 - x0)), {}
+                local made = {}
+                for i, t in ipairs(ticks) do made[i] = label(t.text, MUTED, "BOTTOM", X(t.d), 0); spans[i] = { X(t.d), wid(made[i]) } end
+                local keep = {}
+                for _, i in ipairs(M.FitTicks(spans, lx, rx, 10)) do keep[i] = true end
+                for i, t in ipairs(ticks) do
+                    if keep[i] then tx(MUTED, 0.4, X(t.d), y0 - 3, 1, 3) else made[i]:Hide() end
                 end
             end
         end)
@@ -837,8 +860,10 @@ function M.Grid(m, compact, t)
     local coin = compact and M.CoinShort or M.Coin
     local function c(v) return v and coin(v) or "-" end
     local mv = m.mv or m.median
-    local listed = m.qty and (m.n and string.format(compact and L["%d in %d"] or L["%d in %d auctions"], m.qty, m.n) or tostring(m.qty)) or "-"
-    local trend = L["needs 2 scans"]
+    -- compact (a narrow panel): the quantity alone and "-" for no trend yet; the panel's tooltip has the long text (owner 2026-12-12:
+    -- "3348 in 1..." and "needs 2 s..." were cut)
+    local listed = m.qty and (compact and M.Short(m.qty) or m.n and string.format(L["%d in %d auctions"], m.qty, m.n) or tostring(m.qty)) or "-"
+    local trend = compact and "-" or L["needs 2 scans"]
     if m.st and m.st.change7 then
         local pct = math.floor(m.st.change7 + 0.5)
         trend = hex(pct >= 0 and GREEN or RED) .. string.format(compact and "%+d%%" or L["%+d%% vs recent scans"], pct) .. "|r"
@@ -915,7 +940,8 @@ function M.Rows(st, o)
         local p = type(h) == "table" and h[#h]
         id = num(id)
         if id and type(p) == "table" and num(p[1]) and num(p[3]) then
-            out[#out + 1] = { id = id, min = num(p[2]) or p[3], median = p[3], qty = num(p[4]), at = p[1], mv = num(p[5]) or p[3] }
+            local g = M.GuardedAt(st, id, true) -- the RMT guard: the same Lowest as the detail and the post price
+            out[#out + 1] = { id = id, min = g.min, median = g.median, qty = num(p[4]), at = p[1], mv = g.mv or g.median, rmt = g.rmt }
             seen[id] = true
         end
     end
@@ -935,8 +961,9 @@ function M.Rows(st, o)
             id = num(id)
             if id and type(p) == "table" and num(p[1]) and num(p[3]) then
                 local row = by[id]
-                if not row then row = { id = id, min = num(p[2]) or p[3], at = p[1] }; out[#out + 1] = row end
-                row.omv = num(p[5]) or p[3]
+                local g = M.GuardedAt(o.other, id, true)
+                if not row then row = { id = id, min = g.min, at = p[1] }; out[#out + 1] = row end
+                row.omv = g.mv or g.median
             end
         end
     end
@@ -955,7 +982,7 @@ function M.Rows(st, o)
         if k == "name" then
             if (a.name == nil) ~= (b.name == nil) then return a.name ~= nil end
             if a.name and a.name ~= b.name then return a.name < b.name end
-        elseif k == "price" then if a.min ~= b.min then return a.min > b.min end
+        elseif k == "price" then if a.min ~= b.min then return (a.min or 0) > (b.min or 0) end
         elseif k == "mv" then if a.mv ~= b.mv then return (a.mv or 0) > (b.mv or 0) end
         elseif k == "omv" then if a.omv ~= b.omv then return (a.omv or 0) > (b.omv or 0) end
         elseif k == "age" then if a.at ~= b.at then return a.at > b.at end
@@ -1021,6 +1048,159 @@ end
 function M.ArbText(x)
     return x and string.format(L["Buy on %s at %s, sell on %s at %s: +%s after cut"], L[x.buy], M.Coin(x.at), L[x.sell], M.Coin(x.price), M.Coin(x.net)) or nil
 end
+---------------------------------------------------------------- RMT guard (pure; 4.20.1)
+-- Gold sellers park a few listings at absurd prices to move gold (in game 2026-12-12: Scroll of Agility 90g, Scroll of Strength 90g,
+-- Flask of Stormwind Tawny 40g, where they trade at 79c-10s). Those are not a market. Every price this tab takes from a scan goes
+-- through M.Guarded: the flips' buy and sell side, the detail's Lowest / Market, the list's Lowest and PriceRule.Suggest.
+-- Reference (the item's robust market value, M.RefValue): the median of the AH's own history points of the last RMT_DAYS before
+-- the scan (at least 2 points) and TSM's 14-day market value; the lower of the two when both exist (an RMT seller who stays a few
+-- scans can lift one of them, rarely both). Without either: the vendor sell price.
+-- Cap: a listing over max(RMT_FLOOR, RMT_X x reference) is ignored (RMT_VENDOR_X x the vendor price). 10x is a move no real
+-- market makes inside two weeks; 500x vendor leaves room for mats that sell at 50-200x vendor; 1g: a transfer listing is tens of gold.
+-- Backed (M.Backed): a flip's sell price is at most BACK_X x a history/TSM reference, or the item has at least FLIP_MIN_SELLERS
+-- sellers in that scan (full scans read the seller; a browse scan does not know them). One seller's handful of listings
+-- with no history behind them never sets a sell price.
+-- ponytail: history keeps the raw scan points; an RMT listing that is the only one for 2+ scans lifts the history median, and
+-- only TSM (the lower of the two) still catches it. Store guarded points in AH.Save if that shows up in game.
+M.RMT_X, M.RMT_VENDOR_X, M.RMT_FLOOR, M.RMT_DAYS, M.BACK_X, M.FLIP_MIN_SELLERS = 10, 500, 10000, 14, 2, 3
+-- h: history points {at, min, median, qty, mv}; before: the scan time (its own point and newer are left out); tsm: TSM market;
+-- vendor: vendor sell price (or a function giving it: asked only when nothing better exists) -> reference copper, true when from
+-- the vendor price | nil
+function M.RefValue(h, before, tsm, vendor)
+    before = num(before)
+    local v = {}
+    for _, p in ipairs(type(h) == "table" and h or {}) do
+        local at = type(p) == "table" and num(p[1])
+        local x = at and (num(p[5]) or num(p[3]))
+        if x and x > 0 and (not before or (at < before and at >= before - M.RMT_DAYS * DAY)) then v[#v + 1] = x end
+    end
+    local hm
+    if #v >= 2 then table.sort(v); hm = v[math.floor((#v + 1) / 2)] end
+    tsm = num(tsm); if tsm and tsm <= 0 then tsm = nil end
+    if hm or tsm then return math.min(hm or math.huge, tsm or math.huge), false end
+    if type(vendor) == "function" then vendor = vendor() end
+    vendor = num(vendor)
+    if vendor and vendor > 0 then return vendor, true end
+end
+-- e = {min, median, mv, qty, s (sellers), at}: one AH's prices of an item (a scan row or its newest history point); h: its history;
+-- dist: its listing ladder {unit, qty, ...} when known. -> a copy of e with ref, cap, and with the listings over the cap left out:
+-- all over it (min > cap): min, median, mv nil; some: the ladder under the cap gives them (no ladder: the lowest). rmt = {price,
+-- qty?} names the lowest ignored price when any was. nil e -> nil
+-- pre: {ref, vend} already worked out for this scan (M.GuardedAt's cache), else RefValue runs
+function M.Guarded(e, h, dist, tsm, vendor, pre)
+    if type(e) ~= "table" then return nil end
+    local g = {}
+    for k, x in pairs(e) do g[k] = x end
+    local ref, vend
+    if pre then ref, vend = pre[1], pre[2] else ref, vend = M.RefValue(h, e.at, tsm, vendor) end
+    g.ref, g.refVendor = ref, vend
+    g.cap = ref and math.max(M.RMT_FLOOR, ref * (vend and M.RMT_VENDOR_X or M.RMT_X)) or nil
+    local lo, cap = num(e.min), g.cap
+    if not (cap and lo) then return g end
+    if lo > cap then
+        g.min, g.median, g.mv = nil, nil, nil
+        g.rmt = { price = lo, qty = num(e.qty) }
+        return g
+    end
+    local top = math.max(num(e.mv) or 0, num(e.median) or 0)
+    if top <= cap then return g end
+    local kept, kq = {}, 0
+    for i = 1, #(type(dist) == "table" and dist or {}) - 1, 2 do
+        local u, q = num(dist[i]), num(dist[i + 1]) or 0
+        if u and u <= cap then kept[#kept + 1] = { u, q }; kq = kq + q
+        elseif u and not g.rmt then g.rmt = { price = u } end
+    end
+    g.rmt = g.rmt or { price = top }
+    if kq <= 0 then g.median, g.mv = lo, e.mv and lo or nil; return g end
+    local cum, want, got, sum = 0, math.max(1, math.ceil(kq * 0.15)), 0, 0 -- AH.Summarize's median and cheapest-15% market value
+    g.median = kept[#kept][1]
+    for _, x in ipairs(kept) do cum = cum + x[2]; if cum * 2 >= kq then g.median = x[1]; break end end
+    for _, x in ipairs(kept) do
+        local take = math.min(x[2], want - got)
+        got, sum = got + take, sum + take * x[1]
+        if got >= want then break end
+    end
+    g.mv = e.mv and math.floor(sum / got + 0.5) or nil
+    return g
+end
+-- g: M.Guarded; p: the sell price -> true when history/TSM or several sellers stand behind it
+function M.Backed(g, p)
+    p = num(p)
+    if not (g and p) then return false end
+    if (num(g.s) or 0) >= M.FLIP_MIN_SELLERS then return true end
+    return (g.ref and not g.refVendor and p <= g.ref * M.BACK_X) and true or false
+end
+-- vendor price only when the client has the item cached: list and flip passes never ask the client to load items (the WARM throttle)
+local function vendorCached(id)
+    local f = (_G.C_Item and _G.C_Item.GetItemInfo) or _G.GetItemInfo
+    if type(f) ~= "function" then return nil end
+    local ok, v = pcall(function() return select(11, f(id)) end)
+    return ok and num(v) or nil
+end
+-- the reference per scan and item, kept while the scan (st.at) and the given TSM value stay the same: the list and flips redraw
+-- often (review 4.20.1: 7000 items x RefValue per refresh was 10x slower); only found references are kept
+local refCache = setmetatable({}, { __mode = "k" })
+-- item id on scan st, guarded: its scan row (fromHist: its newest history point, the list's source) with its history, ladder,
+-- TSM market value of that AH (tsm false: none) and vendor price (ask: load the item for it, the detail pane only) -> M.Guarded | nil
+function M.GuardedAt(st, id, fromHist, tsm, ask)
+    if type(st) ~= "table" then return nil end
+    local h = type(st.hist) == "table" and st.hist[id] or nil
+    local e, dist
+    local cur = not fromHist and type(st.items) == "table" and st.items[id]
+    if type(cur) == "table" then
+        e = { min = num(cur.min), median = num(cur.median), mv = num(cur.mv), qty = num(cur.qty), n = num(cur.n), s = num(cur.s), at = num(st.at) }
+        dist = type(st.dist) == "table" and st.dist[id] or nil
+    else
+        local p = type(h) == "table" and h[#h]
+        if type(p) ~= "table" or not num(p[1]) then return nil end
+        e = { min = num(p[2]) or num(p[3]), median = num(p[3]), mv = num(p[5]), qty = num(p[4]), at = num(p[1]) }
+    end
+    local c = refCache[st]
+    if not c or c.at ~= st.at then c = { at = st.at }; refCache[st] = c end
+    local key = fromHist and ("h" .. tostring(id)) or id
+    local pre = c[key]
+    if pre and tsm ~= nil and pre.tsm ~= (tsm or nil) then pre = nil end
+    if not pre then
+        if tsm == nil then local t = M.TSM(id, st.ah or st.faction); tsm = t and (t.market or t.historical) end
+        local ref, vend = M.RefValue(h, e.at, tsm or nil, function() if ask then return vendorOf(id) end return vendorCached(id) end)
+        pre = { ref, vend, tsm = tsm or nil }
+        if ref then c[key] = pre end
+    end
+    return M.Guarded(e, h, dist, nil, nil, pre)
+end
+-- series points {d, min, median, qty, mv} over the cap: dropped when the lowest is over it, else median / mv cut to the lowest
+-- -> new list, true when any point changed (the input is not touched)
+function M.SaneSeries(l, cap)
+    if not cap then return l, false end
+    local out, dropped = {}, false
+    for _, p in ipairs(l or {}) do
+        local lo = num(p[2]) or num(p[3])
+        if lo and lo > cap then dropped = true
+        else
+            if (num(p[3]) or 0) > cap or (num(p[5]) or 0) > cap then
+                local c = {}; for k, x in pairs(p) do c[k] = x end
+                if (num(c[3]) or 0) > cap then c[3] = lo end
+                if (num(c[5]) or 0) > cap then c[5] = lo end
+                p, dropped = c, true
+            end
+            out[#out + 1] = p
+        end
+    end
+    return out, dropped
+end
+-- the RMT cap of item id on scan st (its scan row, else its newest history point) | nil
+function M.CapOf(st, id)
+    if type(st) ~= "table" then return nil end
+    local g = M.GuardedAt(st, id, not (type(st.items) == "table" and type(st.items[id]) == "table"))
+    return g and g.cap
+end
+-- "RMT-like listing ignored: Alliance 90g" for the models' rmt marks ({key, rmt}), nil without any
+function M.RmtText(list)
+    local t = {}
+    for _, x in ipairs(list or {}) do if x.rmt then t[#t + 1] = M.AHShort(x.key) .. " " .. M.Plain(M.CoinShort(x.rmt.price)) end end
+    return #t > 0 and (L["RMT-like listing ignored"] .. ": " .. table.concat(t, ", ")) or nil
+end
+
 ---------------------------------------------------------------- flips and old scans (pure)
 -- a flip: buy at one AH's lowest buyout, resell at the other's market value after the seller's cut (faction 5%, neutral 15%).
 -- Flagged (shown greyed, sorted last): fewer than FLIP_MIN_SELL listed where you sell, or a scan older than STALE.
@@ -1042,7 +1222,7 @@ end
 -- buy = {key, min, dist, at}, sell = {key, mv, qty, at}; deposit: copper per item when known. -> {buy, at, sell, price, cut, each,
 -- qty (listed at the buy price, from dist), total (each x qty up to FLIP_CAP), margin, age (of the older scan), warn} | nil (no gain)
 function M.Flip(buy, sell, t, deposit)
-    if not (buy and sell and num(buy.min) and num(sell.mv)) then return nil end
+    if not (buy and sell and num(buy.min) and num(sell.mv)) or sell.backed == false then return nil end
     local cut = M.Cut(sell.key)
     local each = math.floor(sell.mv * (1 - cut) - buy.min - (num(deposit) or 0))
     if each <= 0 then return nil end
@@ -1056,10 +1236,14 @@ function M.Flip(buy, sell, t, deposit)
     return { buy = buy.key, at = buy.min, sell = sell.key, price = sell.mv, cut = cut, each = each, qty = qty,
         total = each * math.min(qty, M.FLIP_CAP), margin = each / buy.min, age = age, warn = warn }
 end
+-- one side of a flip, through the RMT guard: prices over the cap ignored, backed = the sell price has history or sellers behind it
 local function flipSide(st, id)
     local e = st and type(st.items) == "table" and st.items[id]
     if type(e) ~= "table" then return nil end
-    return { key = st.ah or st.faction, min = num(e.min), mv = num(e.mv) or num(e.median), qty = num(e.qty), dist = type(st.dist) == "table" and st.dist[id] or nil, at = num(st.at) }
+    local g = M.GuardedAt(st, id)
+    local mv = g.mv or g.median
+    return { key = st.ah or st.faction, min = g.min, mv = mv, qty = num(e.qty), dist = type(st.dist) == "table" and st.dist[id] or nil, at = num(st.at),
+        backed = mv and M.Backed(g, mv) or false, rmt = g.rmt }
 end
 -- the better flip for item id between the faction scan fac and the neutral scan neu; dir: "both" | "toNeu" (faction -> Blackwater) | "toFac"
 function M.ItemFlip(id, fac, neu, dir, t)
@@ -1117,16 +1301,27 @@ function M.Model(id, env)
         local oc, oh = o.items[id], type(o.hist) == "table" and o.hist[id]
         local ol = type(oh) == "table" and oh[#oh]
         local omv, omin
-        if type(oc) == "table" then omv, omin = num(oc.mv) or num(oc.median), num(oc.min)
-        elseif type(ol) == "table" then omv, omin = num(ol[5]) or num(ol[3]), num(ol[2]) end
+        local oth = (type(oc) == "table" or type(ol) == "table") and M.GuardedAt(o, id, type(oc) ~= "table")
+        if oth then omv, omin = oth.mv or oth.median, oth.min end
         if omv then m.other = { key = o.ah or o.faction, mv = omv, min = omin, lines = { M.PriceLines(M.HistoryPoints(id, o, true) or M.Own(id, true, o), {}) } } end
     end
+    -- the RMT guard (M.Guarded): listings far over the item's usual price are left out of Lowest / Market, and named (m.rmt);
+    -- history points over the cap leave the trend, the hint and the chart (a 90g point is no "good time to sell")
+    local g = (type(cur) == "table" or type(last) == "table") and (M.GuardedAt(st, id, type(cur) ~= "table", m.tsm and (m.tsm.market or m.tsm.historical) or nil, true) or {}) or nil
+    m.rmt = g and g.rmt
+    if g and g.cap then
+        local d1, d2
+        m.ser, d1 = M.SaneSeries(m.ser, g.cap)
+        m.fine, d2 = M.SaneSeries(m.fine, g.cap)
+        m.dropped = d1 or d2 or nil
+        m.st, m.lines = M.Stats(m.ser), { M.PriceLines(m.fine, m.tser) }
+    end
     if type(cur) == "table" then
-        m.min, m.median, m.qty, m.at, m.lowest = num(cur.min), num(cur.median), num(cur.qty), num(st.at), num(cur.min)
-        m.n, m.mv = num(cur.n), num(cur.mv)
+        m.min, m.median, m.qty, m.at, m.lowest = g.min, g.median, num(cur.qty), num(st.at), g.min
+        m.n, m.mv = num(cur.n), g.mv
         m.ageText = string.format(L["Scanned %s ago"], M.Age(t - (m.at or t)))
     elseif type(last) == "table" then
-        m.min, m.median, m.qty, m.at, m.mv = num(last[2]), num(last[3]), num(last[4]), num(last[1]), num(last[5])
+        m.min, m.median, m.qty, m.at, m.mv = g.min, g.median, num(last[4]), num(last[1]), g.mv
         m.ageText = string.format(L["Not in your last scan; last seen %s ago"], M.Age(t - (m.at or t)))
     elseif m.st then
         m.median = m.st.last
@@ -1192,7 +1387,7 @@ end
 -- the Market tab for a content pane of w x h: table width lw (~40%; ~34% from 900 px, then always two panels) | detail width dw; the detail shows the two auction houses
 -- (faction, neutral) as panels: mode "two" (side by side, panel width pw), "stack" (one above the other) or "one" (too small:
 -- one panel and a switch). Number columns from the row's right edge {r (offset), w}, the item name column takes the rest.
-local PANEL_FIX, HEAD_H, SHARED_H = 126, 44, 150 -- a panel without its chart; the item header; hint, buttons, bags, plan, Post
+local PANEL_FIX, HEAD_H, SHARED_H = 138, 44, 150 -- a panel without its chart; the item header; hint, buttons, bags, plan, Post
 M.PANEL_FIX = PANEL_FIX
 M.SHARED_H = SHARED_H
 M.SHARED_BUY = 98 -- the shared part without the Post / Cancel row (opts.buy: Shopping, Cheap upgrades)
@@ -1400,7 +1595,11 @@ end
 ---------------------------------------------------------------- the Market tab's detail: both auction houses
 -- the neutral AH's name: the owner's (and the guild's) name for it. ponytail: not read from the client, which does not name it
 M.NEUTRAL_NAME = "Blackwater auction house (neutral)"
-function M.AHTitle(key) return key == "Neutral" and L[M.NEUTRAL_NAME] or string.format(L["%s auction house"], L[key or "?"]) end
+-- short: a narrow panel's title (owner 2026-12-12: "Blackwater auction house (neutral)" wrapped onto the grid); the full one in its tooltip
+function M.AHTitle(key, short)
+    if short then return key == "Neutral" and L["Blackwater (neutral)"] or string.format(L["%s AH"], L[key or "?"]) end
+    return key == "Neutral" and L[M.NEUTRAL_NAME] or string.format(L["%s auction house"], L[key or "?"])
+end
 function M.NoScanText(key)
     return key == "Neutral" and L["No scan of this auction house yet: open it in Booty Bay, Gadgetzan or Everlook and press Scan."]
         or L["No scan of this auction house yet: open it in your capital and press Scan."]
@@ -1420,7 +1619,24 @@ local function panel(parent, w, chartH, extra)
         return t
     end
     local function divider(y) local d = Th.Fill(p, Th.C.border); d:SetHeight(1); d:SetPoint("TOPLEFT", 0, y); d:SetPoint("TOPRIGHT", p, "TOPRIGHT", 0, y); return d end
-    p.title = Th.Heading(p, "", 12); p.title:SetPoint("TOPLEFT", 0, 0)
+    -- a hover area with a tooltip over a text (owner 2026-12-12: truncated title and grid values): lines {first (white), rest (grey)}
+    local function hover(anchor)
+        local h = _G.CreateFrame("Frame", nil, p)
+        h:SetAllPoints(anchor); h:EnableMouse(true)
+        h:SetScript("OnEnter", function(self)
+            local G = _G.GameTooltip
+            if not (G and self.tip) then return end
+            G:SetOwner(self, "ANCHOR_TOP")
+            for i, l in ipairs(self.tip) do if i == 1 then G:AddLine(l, 1, 1, 1, true) else G:AddLine(l, 0.6, 0.63, 0.68, true) end end
+            G:Show()
+        end)
+        h:SetScript("OnLeave", function() if _G.GameTooltip then _G.GameTooltip:Hide() end end)
+        return h
+    end
+    -- one line: the title left, the amber "Old scan (3d)" tag right; never wrapped onto the grid
+    p.title = Th.Heading(p, "", 12); p.title:SetPoint("TOPLEFT", 0, 0); p.title:SetWordWrap(false)
+    p.old = text(); p.old:SetJustifyH("RIGHT"); p.old:SetPoint("TOPRIGHT", p, "TOPRIGHT", 0, -2)
+    p.titleHover = hover(p.title)
     divider(-16)
     p.parts = {}
     local function part(x) p.parts[#p.parts + 1] = x; return x end
@@ -1429,26 +1645,27 @@ local function panel(parent, w, chartH, extra)
         local row = {}
         for _ = 1, 2 do
             local key = part(text(Th.C.muted)); local val = part(text()); val:SetJustifyH("RIGHT")
+            val.hover = hover(val)
             row[#row + 1] = key; row[#row + 1] = val
         end
         p.grid[r] = row
     end
     local ph = part(Th.Heading(p, L["Price history"], 11)); ph:SetPoint("TOPLEFT", 0, -92 - extra)
-    p.ranges = {} -- 24h | 7d | ... | All on their own row under the heading; the chosen one gold
+    -- the legend on its own row under the heading (owner 2026-12-12: beside it, the gold square sat on the heading's last letter)
+    local sq1 = part(Th.Fill(p, GOLD)); sq1:SetSize(7, 7); sq1:SetPoint("TOPLEFT", 1, -109 - extra)
+    local mvT = part(text(Th.C.muted)); mvT:SetText(L["Market value"]); mvT:SetPoint("LEFT", sq1, "RIGHT", 4, 0)
+    local sq2 = part(Th.Fill(p, BLUE)); sq2:SetSize(7, 7); sq2:SetPoint("LEFT", mvT, "RIGHT", 10, 0)
+    local lowT = part(text(Th.C.muted)); lowT:SetText(L["Lowest buyout"]); lowT:SetPoint("LEFT", sq2, "RIGHT", 4, 0)
+    p.ranges = {} -- 24h | 7d | ... | All on their own row under the legend; the chosen one gold
     for i, r in ipairs(M.RANGES) do
         local days = r[1]
         local b = part(Th.Button(p, L[r[2]], 32, function() M.SetChartRange(days) end, false, 14))
-        b:SetPoint("TOPLEFT", (i - 1) * 34, -110 - extra)
+        b:SetPoint("TOPLEFT", (i - 1) * 34, -122 - extra)
         b.days, b.label = days, r[2]; p.ranges[#p.ranges + 1] = b
     end
-    part(divider(-106 - extra))
-    local lowT = part(text(Th.C.muted)); lowT:SetJustifyH("RIGHT"); lowT:SetText(L["Lowest buyout"])
-    lowT:SetPoint("TOPRIGHT", p, "TOPRIGHT", 0, -93 - extra)
-    local sq2 = part(Th.Fill(p, BLUE)); sq2:SetSize(7, 7); sq2:SetPoint("RIGHT", lowT, "LEFT", -4, 0)
-    local mvT = part(text(Th.C.muted)); mvT:SetText(L["Market value"]); mvT:SetPoint("RIGHT", sq2, "LEFT", -8, 0)
-    local sq1 = part(Th.Fill(p, GOLD)); sq1:SetSize(7, 7); sq1:SetPoint("RIGHT", mvT, "LEFT", -4, 0)
-    p.chart = part(M.PriceChart(p, w, chartH, false)); p.chart:SetPoint("TOPLEFT", 0, -126 - extra)
-    p.empty = text(Th.C.muted); p.empty:SetPoint("TOPLEFT", 8, -134 - extra); p.empty:SetWordWrap(true) -- over the empty chart
+    part(divider(-118 - extra))
+    p.chart = part(M.PriceChart(p, w, chartH, false)); p.chart:SetPoint("TOPLEFT", 0, -138 - extra)
+    p.empty = text(Th.C.muted); p.empty:SetPoint("TOPLEFT", 8, -146 - extra); p.empty:SetWordWrap(true) -- over the empty chart
     function p.Resize(nw, nh)
         w, chartH = nw, nh
         p:SetSize(w, PANEL_FIX + extra + chartH)
@@ -1463,27 +1680,51 @@ local function panel(parent, w, chartH, extra)
                 val:ClearAllPoints(); val:SetPoint("TOPLEFT", x + cw - cl.vw, y); val:SetWidth(cl.vw)
             end
         end
-        p.title:SetWidth(w); p.empty:SetWidth(w - 16)
+        p.w = w
+        p.FitTitle(); p.empty:SetWidth(w - 16)
         p.chart:Resize(w, chartH)
     end
-    function p.Set(m, title, noScan)
-        p.title:SetText(title)
+    -- key: the AH; at: its scan's time (an old scan gets the amber tag)
+    -- the title in the width the old-scan tag leaves; the short title when the full one does not fit
+    function p.FitTitle()
+        local key, at = p.key, p.at
+        if not key then return end
+        local full, old = M.AHTitle(key), at and M.OldTag(at)
+        p.old:SetText(old and (M.AMBER .. string.format(L["Old scan (%s)"], old) .. "|r") or "")
+        local room = (p.w or w) - (old and (tonumber(pc(p.old.GetStringWidth, p.old)) or 70) + 8 or 0)
+        p.title:SetWidth(math.max(40, room))
+        p.title:SetText(full)
+        -- unbounded: with a set width GetStringWidth stops at it and every title would "fit" (review 4.20.1, as Tracker.fitTitle)
+        local tw = tonumber(pc(p.title.GetUnboundedStringWidth, p.title))
+        if not tw then p.title:SetWidth(0); tw = tonumber(pc(p.title.GetStringWidth, p.title)); p.title:SetWidth(math.max(40, room)) end
+        if tw and tw > room then p.title:SetText(M.AHTitle(key, true)) end
+        p.titleHover.tip = { full, old and M.StaleText(key, at) or nil }
+    end
+    function p.Set(m, key, noScan, at)
+        p.key, p.at = key, at
+        p.FitTitle()
         for _, x in ipairs(p.parts) do x:Show() end
         if noScan or m.empty then -- the same skeleton: dashes in the grid, the empty chart frame, the reason over it
             local rows = M.Grid({}, p.compact)
-            for r, cells in ipairs(p.grid) do local g = rows[r]; for k = 1, 4 do cells[k]:SetText(g and (k % 2 == 0 and "-" or g[k]) or "") end end
+            for r, cells in ipairs(p.grid) do local g = rows[r]; for k = 1, 4 do cells[k]:SetText(g and (k % 2 == 0 and "-" or g[k]) or ""); if k % 2 == 0 then cells[k].hover.tip = nil end end end
             p.chart:Set({}, {})
             p.empty:SetText(noScan or m.empty); p.empty:Show()
             return
         end
         p.empty:Hide()
-        local rows = M.Grid(m, p.compact)
-        for r, cells in ipairs(p.grid) do local g = rows[r]; for k = 1, 4 do cells[k]:SetText(g and g[k] or "") end end
+        local rows, long = M.Grid(m, p.compact), M.Grid(m, false)
+        for r, cells in ipairs(p.grid) do
+            local g, f = rows[r], long[r]
+            for k = 1, 4 do
+                cells[k]:SetText(g and g[k] or "")
+                if k % 2 == 0 then cells[k].hover.tip = f and f[k] and f[k] ~= "-" and { M.Plain(f[k - 1]):gsub(":$", "") .. ": " .. f[k] } or nil end
+            end
+        end
         local vol = {}
         for _, x in ipairs(m.fine or {}) do if num(x[4]) and x[4] > 0 then vol[#vol + 1] = { x[1], x[4] } end end
         local cur = M.ChartRange()
         for _, b in ipairs(p.ranges) do b:SetText((b.days == cur and "|cffF0B938" or "|cff9AA0AD") .. L[b.label] .. "|r") end
-        p.chart:Set(m.lines[1], m.lines[2], M.TSMRefs(m.tsm), nil, nil, nil, vol, M.RangeAvg(m.id, m.key))
+        p.chart:Set(m.lines[1], m.lines[2], M.TSMRefs(m.tsm), nil, nil, nil, vol, not m.dropped and M.RangeAvg(m.id, m.key) or nil) -- RMT points dropped: the line's own average
     end
     p.Resize(w, chartH)
     return p
@@ -1507,6 +1748,14 @@ function M.Detail(parent, opts)
     v.name = v:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     v.name:SetPoint("TOPLEFT", v.icon, "TOPRIGHT", 8, -1); v.name:SetJustifyH("LEFT"); v.name:SetWordWrap(false)
     v.age = Th.Text(v, "", Th.C.muted); v.age:SetPoint("TOPLEFT", v.name, "BOTTOMLEFT", 0, -3); v.age:SetWordWrap(false)
+    -- hover on the age line: why a listing was ignored (the RMT guard, M.Guarded)
+    v.ageHover = _G.CreateFrame("Frame", nil, v); v.ageHover:SetAllPoints(v.age); v.ageHover:EnableMouse(true)
+    v.ageHover:SetScript("OnEnter", function(self)
+        local G = _G.GameTooltip
+        if not (G and self.tip) then return end
+        G:SetOwner(self, "ANCHOR_BOTTOM"); G:AddLine(self.tip[1], 1, 0.62, 0.11, true); G:AddLine(self.tip[2], 0.6, 0.63, 0.68, true); G:Show()
+    end)
+    v.ageHover:SetScript("OnLeave", function() if _G.GameTooltip then _G.GameTooltip:Hide() end end)
     v.fac, v.neu = panel(v, 280, 90, opts.extra), panel(v, 280, 90, opts.extra)
     v.mid = _G.CreateFrame("Frame", nil, v); v.mid:SetSize(280, 1)
     v.switch = Th.Button(v, "", 200, function() v.showNeu = not v.showNeu; v.Resize(lo); v:SetItem(v.id) end, false, 18)
@@ -1615,13 +1864,14 @@ function M.PaintDetail(v, id)
     local col = q and Th.QualityColor(q) or Th.C.text
     v.name:SetText(n or string.format(L["Item #%s (loading)"], id)); v.name:SetTextColor(col[1], col[2], col[3]); v.name:Show()
     v.loading = n == nil and id or nil -- shown again later (a page switch): painted again, the item may have arrived meanwhile
-    v.age:SetText(mo.ageText or "")
-    if v.noHeader then v.icon:Hide(); v.name:Hide(); v.age:Hide() end
+    local rmt = M.RmtText({ { key = k.fac, rmt = mf.rmt }, { key = "Neutral", rmt = mn.rmt } })
+    v.age:SetText((mo.ageText or "") .. (rmt and ("  " .. M.AMBER .. "! " .. rmt .. "|r") or ""))
+    v.ageHover.tip = rmt and { rmt, L["A listing far above this item's usual price (its recent scans, TradeSkillMaster or the vendor price) looks like a gold seller's transfer, not a market. Lowest, market value, flips and the suggested price leave it out."] } or nil
+    if v.noHeader then v.icon:Hide(); v.name:Hide(); v.age:Hide(); v.ageHover:Hide() else v.ageHover:Show() end
     local A = ns.AH
     local sf, sn = A and A.Latest and A.Latest(k.fac) or nil, A and A.Latest and A.Latest("Neutral") or nil
-    local function old(st) local tg = st and M.OldTag(st.at); return tg and ("  " .. M.AMBER .. string.format(L["Old scan (%s)"], tg) .. "|r") or "" end
-    v.fac.Set(mf, M.AHTitle(k.fac) .. old(sf), not k.hasFac and M.NoScanText(k.fac) or nil)
-    v.neu.Set(mn, M.AHTitle("Neutral") .. old(sn), not k.hasNeu and M.NoScanText("Neutral") or nil)
+    v.fac.Set(mf, k.fac, not k.hasFac and M.NoScanText(k.fac) or nil, sf and num(sf.at))
+    v.neu.Set(mn, "Neutral", not k.hasNeu and M.NoScanText("Neutral") or nil, sn and num(sn.at))
     if v.Mode() == "one" then if v.showNeu then v.fac:Hide() else v.neu:Hide() end else v.switch:Hide() end
     local fl = M.ItemFlip(id, sf, sn, "both")
     local flip = fl and ("|cffF0B938" .. L["Flip"] .. "|r  " .. M.FlipText(fl) .. (fl.warn and ("  " .. M.AMBER .. "! " .. fl.warn .. "|r") or ""))
@@ -1895,7 +2145,7 @@ function M.Build(parent)
             r.cols[3]:SetText(b and ((a and b < a and hex(GREEN) or "") .. M.CoinShort(b)) or "-")
         else
             r.cols[2]:SetText(row.mv and M.CoinShort(row.mv) or "-")
-            r.cols[3]:SetText(M.CoinShort(row.min))
+            r.cols[3]:SetText(row.min and M.CoinShort(row.min) or "-")
         end
         r.cols[4]:SetText(row.qty and M.Short(row.qty) or "-")
         r.cols[5]:SetText(M.Age(nowT() - row.at))
@@ -2025,12 +2275,15 @@ end
 -- Auctions), Shopping and Ledger are its pages; post/buy/bid/cancel stay one C_AuctionHouse call per click there.
 -- Settings > Windows "Use Blizzard's auction house" turns it off: then "Open the market window with the auction house" opens ours
 -- beside it (Beside) or not (Off). "Game AH" on our strip / "TorporSim Market" on theirs switch this visit only. Our close (X, Esc)
--- ends the session with CloseAuctionHouse. TradeSkillMaster loaded: Beside for this visit (two takeovers fight over alpha and clicks).
+-- ends the session with CloseAuctionHouse. TradeSkillMaster's own AH window up: Beside for this visit (two takeovers fight over alpha and
+-- clicks); TSM loaded with its window down (default-UI button, AH UI off): ours (Swap "others", 4.20.1).
 M.AH_KEY = "ah"
 local function swapReg() local W = ns.Swap; return W and W.regs and W.regs[M.AH_KEY] end
 function M.AHMode()
     local W = ns.Swap
     if W and not W.UseBlizzard(M.AH_KEY) then return "replace" end
+    local r = swapReg()
+    if r and r.waiting then return "replace" end -- the 0.3 s wait for TSM's window: no beside window that then jumps over the AH
     local St = ns.Settings
     return (St and St.Get and St.Get("marketWithAH") == false) and "off" or "beside"
 end
@@ -2089,11 +2342,6 @@ end
 
 -- Swap show: ours over the invisible AH (an error -> Swap gives the game's AH back for this visit)
 function M.TakeAH(ah)
-    local A = _G.C_AddOns
-    if A and A.IsAddOnLoaded and pc(A.IsAddOnLoaded, "TradeSkillMaster") then
-        pcall(M.OpenWithAH, true)
-        error(L["TradeSkillMaster has the auction house"], 0)
-    end
     local U = ns.UI
     if not (U and U.Open) then error("no window", 0) end
     local was = U.frame and U.frame:IsShown()
@@ -2212,7 +2460,8 @@ end
 
 if ns.Swap and ns.Swap.Register then
     ns.Swap.Register(M.AH_KEY, { frame = "AuctionHouseFrame", label = "auction house", mode = "cover",
-        show = function(ah) M.TakeAH(ah) end, hide = function() M.LeaveAH() end })
+        show = function(ah) M.TakeAH(ah) end, hide = function() M.LeaveAH() end,
+        others = { "TradeSkillMaster" }, otherAside = function() pcall(M.OpenWithAH, true) end })
 end
 function M.SetFocus(id)
     M.focus = num(id) or M.focus

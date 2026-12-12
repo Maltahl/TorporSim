@@ -746,7 +746,7 @@ local function removeTemp(only)
     fdb().tempCVars = keep
 end
 function Fish.Cleanup() removeTemp(nil) end
-local function gamepad() local f = _G.GetCVar; return f and pc(f, "GamePadEnable") == "1" end
+local function gamepad() local CP = ns.Compat; return CP and CP.GamepadStyle and CP.GamepadStyle() or false end -- the style, not pad support
 function Fish.BeginChannel()
     if not gamepad() then for k, v in pairs(TEMP_SOFT) do setTemp(k, v) end end -- the game sets its own under the gamepad style
     if setting("fishAutoLoot") ~= false then setTemp("autoLootDefault", "1") end

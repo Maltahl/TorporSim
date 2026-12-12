@@ -107,10 +107,9 @@ P.price = function(id, full)
     if not M then return {} end
     local A = ns.AH
     local fac, neu = A and A.Latest and A.Mine and A.Latest(A.Mine()), A and A.Latest and A.Latest("Neutral")
-    local function lastOf(x)
-        local h = type(x) == "table" and type(x.hist) == "table" and x.hist[id]
-        local p = type(h) == "table" and h[#h]
-        return type(p) == "table" and (tonumber(p[5]) or tonumber(p[3])) or nil
+    local function lastOf(x) -- the newest point through Market's RMT guard: a gold seller's 90g listing is no market price
+        local g = type(x) == "table" and M.GuardedAt and M.GuardedAt(x, id, true)
+        return g and (g.mv or g.median) or nil
     end
     local a, n = lastOf(fac), lastOf(neu)
     local st = M.Stats(M.Series(id))

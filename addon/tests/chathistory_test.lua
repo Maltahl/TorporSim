@@ -124,21 +124,23 @@ end
 
 function T.test_trim_30_days_and_20000_lines()
     setup()
-    local a, b = convStore("party"), convStore("raid")
+    local a = convStore("party")
     a.loose = lines(100, NOW - 40 * DAY) -- older than 30 days
-    local recent = {}
-    for i = 1, 12000 do recent[i] = line(NOW - 3600 + i, "p" .. i) end
-    for i = 1, 12000 do a.loose[#a.loose + 1] = recent[i] end
-    for i = 1, 12000 do b.loose[#b.loose + 1] = line(NOW - 3600 + i, "r" .. i) end
+    for i = 1, 4800 do a.loose[#a.loose + 1] = line(NOW - 3600 + i, "p" .. i) end
+    local total = 0
+    for _, k in ipairs({ "raid", "say", "instance", "ch:trade" }) do -- 5 conversations x 4,800 = 24,000 recent lines, each under the per-conversation cap
+        local c = convStore(k)
+        for i = 1, 4800 do c.loose[#c.loose + 1] = line(NOW - 3600 + i, k .. i) end
+    end
     H.Pack(NOW)
-    local total = H.Count("party") + H.Count("raid")
+    for _, k in ipairs({ "party", "raid", "say", "instance", "ch:trade" }) do total = total + H.Count(k) end
     eq(total, 20000, "capped at 20,000 lines")
     local info = H.Info()
     eq(info.lines, 20000)
     assert(info.oldest >= NOW - 30 * DAY, "nothing older than 30 days is kept")
     -- the newest lines survive in both
     local last = H.Decode(H.Newest("party", 1)[1], "party")
-    eq(last.body, "p12000")
+    eq(last.body, "p4800")
     -- only the 30-day rule
     setup()
     local c = convStore("party")

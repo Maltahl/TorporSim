@@ -420,7 +420,11 @@ function J.OnEvent(event, ...) local h = H[event]; if h then pcall(h, ...) end e
 if _G.CreateFrame then
     pcall(function()
         local f = _G.CreateFrame("Frame")
-        for e in pairs(H) do pcall(f.RegisterEvent, f, e) end
+        -- the combat log event is callback-only on Forever (Midnight engine): registering it is ADDON_ACTION_FORBIDDEN (the login
+        -- popup, pcall does not stop it). Only a client with a combat log reader gets it.
+        for e in pairs(H) do
+            if (e ~= "COMBAT_LOG_EVENT_UNFILTERED" or ns.Compat.CombatLogReader()) and not ns.Compat.CallbackOnly(e) then pcall(f.RegisterEvent, f, e) end
+        end
         f:SetScript("OnEvent", function(_, e, ...) J.OnEvent(e, ...) end)
         J.frame = f
     end)

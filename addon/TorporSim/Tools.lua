@@ -412,6 +412,15 @@ R("guide.torpor_rejoin", { kind = "action", desc = "Pick the Torpor levelling gu
         local g = G.Active()
         return { title = cut(g.title, 60), part = g.torpor and g.torpor.id, step = g.i, steps = #g.steps, from = G.lastFrom }
     end })
+-- 4.20.1 ItemScan.lua: the "Scan server" state (starting one is the player's click: 10-20 min of requests)
+R("items.scan_status", { kind = "read", desc = "The server item scan: running or not, items found, percent, the last finished scan's size and changes", args = {},
+    returns = "{ running, paused, found, pct, last = { n, at } | nil }",
+    run = function()
+        local d = need("ItemScan").DB()
+        local r = d.run
+        return { running = r ~= nil, paused = r and r.paused or false, found = r and r.found or 0, pct = r and math.min(100, math.floor((r.done or 0) * 100 / math.max(1, r.total or 0))) or nil, -- the bar's percent (0 while counting)
+            last = d.at and { n = d.n, at = d.at } or nil }
+    end })
 R("market.price", { kind = "read", desc = "Market value of an item (copper) from the scans and the site", args = { item = { type = "id", req = true } },
     returns = "{ item, name, price | nil }",
     run = function(a) local M = need("Market"); return { item = a.item, name = cut(M.NameOf(a.item), 40), price = M.Price(a.item) } end })

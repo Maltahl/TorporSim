@@ -28,6 +28,7 @@ local function Cc() return ns.Chat end
 local function Vv() return ns.ChatView end
 
 local DAY = 86400
+H.PER_CONV = 5000 -- 4.20.1: one busy channel (Trade, world) never pushes the quiet ones out
 H.DAYS, H.MAX_LINES, H.BLOCK, H.LOAD, H.RECALL_MAX, H.HITS, H.FRAME, H.COPY_MAX = 30, 20000, 200, 300, 50, 200, 500, 1000
 
 ---------------------------------------------------------------- the per-character store
@@ -154,7 +155,7 @@ end
 
 local function sortedKeys(t) local k = {}; for key in pairs(t) do k[#k + 1] = key end; table.sort(k); return k end
 
--- 30 days and 20,000 lines per character, whichever comes first (the oldest go)
+-- 30 days, 5,000 lines per conversation and 20,000 lines per character, whichever comes first (the oldest go)
 function H.Trim(t)
     t = t or now()
     local s = H.Store()
@@ -169,6 +170,13 @@ function H.Trim(t)
                     local lt = lineTime(l)
                     if lt and lt >= cutoff then kept[#kept + 1] = l else dropped = true end
                 end
+            end
+            local room = H.PER_CONV - #(cs.loose or {})
+            if #kept > room then -- the newest PER_CONV per conversation (the loose lines are this session's and the newest)
+                local from = #kept - math.max(0, room) + 1
+                local t2 = {}
+                for i = from, #kept do t2[#t2 + 1] = kept[i] end
+                kept, dropped = t2, true
             end
             lists[ci] = kept; changed[ci] = dropped
             total = total + #kept + #(cs.loose or {})
@@ -324,12 +332,12 @@ local function guildCursor(key)
     if not ok or type(all) ~= "table" then return nil end
     for _, l in ipairs(all) do if (l.c or "g") == want and type(l.m) == "string" and type(l.t) == "number" then list[#list + 1] = l end end
     local i, C = #list, Cc()
-    local me = C and C.MyFirst()
+    local me, meFull = C and C.MyFirst(), C and C.MyFull and C.MyFull()
     return cursorOf(function()
         if i < 1 then return nil end
         local l = list[i]; i = i - 1
         local n = tostring(l.n or "")
-        return { time = l.t, kind = "speech", author = n, body = l.m, text = l.m, conv = key, old = true, saved = true, mine = me and lower(n) == lower(me) or false,
+        return { time = l.t, kind = "speech", author = n, body = l.m, text = l.m, conv = key, old = true, saved = true, mine = (me and lower(n) == lower(me)) or (meFull and lower(n) == lower(meFull)) or false,
             mention = false, event = want == "g" and "GUILD" or "OFFICER" }
     end)
 end

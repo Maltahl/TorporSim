@@ -39,11 +39,13 @@ function R.SetMy(id, copper)
 end
 
 -- average of the history points {at, min, median, qty, mv} newer than now - days; nil without any
-function R.Avg(hist, days, now)
+-- cap: points over it are left out (the RMT guard's cap, Market.Guarded)
+function R.Avg(hist, days, now, cap)
     local from, sum, n = (num(now) or 0) - days * DAY, 0, 0
+    cap = num(cap)
     for _, p in ipairs(type(hist) == "table" and hist or {}) do
         local v = type(p) == "table" and num(p[1]) and num(p[1]) >= from and (num(p[5]) or num(p[3]))
-        if v and v > 0 then sum, n = sum + v, n + 1 end
+        if v and v > 0 and not (cap and v > cap) then sum, n = sum + v, n + 1 end
     end
     return n > 0 and math.floor(sum / n + 0.5) or nil
 end
@@ -113,11 +115,21 @@ function R.Suggest(id, ah)
     local days = R.Window()
     local now = num(pc(_G.time)) or os.time()
     local s = { days = days, key = key, my = full and R.My(full), item = full, suffix = sfx ~= 0 and sfx or nil }
-    s.lowest = type(cur) == "table" and num(cur.min) or nil
-    s.mv = type(cur) == "table" and (num(cur.mv) or num(cur.median)) or nil
-    if not s.mv and type(hist) == "table" and type(hist[#hist]) == "table" then s.mv = num(hist[#hist][5]) or num(hist[#hist][3]) end
-    s.avg = R.Avg(hist, days, now)
-    if not s.avg and id and sfx == 0 and M and M.TSM then local t = pc(M.TSM, id, key); s.avg = type(t) == "table" and num(t.market) or nil end
+    -- the RMT guard (Market.Guarded, 4.20.1): listings far over the item's usual price are not the lowest, the market value or
+    -- part of the average, so a gold seller's 90g listing never sets the post price
+    local t = id and sfx == 0 and M and M.TSM and pc(M.TSM, id, key) or nil
+    local tsm = type(t) == "table" and num(t.market) or nil
+    local e = type(cur) == "table" and { min = num(cur.min), median = num(cur.median), mv = num(cur.mv), qty = num(cur.qty), s = num(cur.s), at = type(st) == "table" and num(st.at) or nil } or nil
+    local dist = sfx == 0 and type(st) == "table" and type(st.dist) == "table" and st.dist[id] or nil
+    local g = M and M.Guarded and M.Guarded(e or { at = now }, hist, dist, tsm, function() return R.VendorPrice(id) end) or e or {}
+    s.rmt = g.rmt
+    s.lowest = e and g.min or nil
+    s.mv = e and (g.mv or g.median) or nil
+    if not e and type(hist) == "table" and type(hist[#hist]) == "table" then
+        local v = num(hist[#hist][5]) or num(hist[#hist][3])
+        if v and not (g.cap and v > g.cap) then s.mv = v end
+    end
+    s.avg = R.Avg(hist, days, now, g.cap) or tsm
     s.avg = s.avg or s.mv
     s.price, s.why = R.Rule(s.avg, s.lowest, s.mv, s.my)
     if sfx ~= 0 and not s.price then

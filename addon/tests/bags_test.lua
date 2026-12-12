@@ -234,9 +234,43 @@ function T.test_other_bag_addon_stands_down()
 end
 
 function T.test_gamepad_mode_stands_down()
-    local ns = setup({ before = function() _G.C_GamePad = { IsEnabled = function() return true end } end })
+    -- gamepad mode = the gamepad interface style (what Blizzard's own bags switch on), and Settings > Windows says why
+    local ns = setup({ before = function() _G.C_InputInterfaceStyle = { GetCurrentStyle = function() return 1 end } end })
     eq(_G.ContainerFrame1:GetParent(), _G.UIParent); eq(ns.Bags.active, false)
+    eq(ns.Swap.Reason("bags"), "Gamepad mode: using the game's bags"); eq(ns.Swap.Reason("bank"), "Gamepad mode: using the game's bags")
     clean()
+end
+
+-- 4.20.1 (owner's Forever client): gamepad support on, the mouse in use; Blizzard opens ContainerFrameCombinedBags plus the keyring as its
+-- own small frame (ContainerFrame7). Ours must take over with both bag settings, and the bank with it.
+local function forever(combined)
+    return function()
+        _G.C_GamePad = { IsEnabled = function() return true end }
+        _G.GetCVarBool = function(k) return k == "GamePadEnable" end
+        _G.C_InputInterfaceStyle = { GetCurrentStyle = function() return 0 end } -- Enum.InputDeviceInterfaceType.Mkb
+        _G.NUM_CONTAINER_FRAMES = 7
+        for i = 3, 7 do local f = W.CreateFrame("Frame", "ContainerFrame" .. i, _G.UIParent); f:Hide() end
+        local cb = W.CreateFrame("Frame", "ContainerFrameCombinedBags", _G.UIParent); cb:SetSize(400, 300); cb:SetPoint("BOTTOMRIGHT", -20, 80); cb:Hide()
+        local function frames() if combined then return { cb, _G.ContainerFrame7 } end; local t = {}; for i = 1, 5 do t[i] = _G["ContainerFrame" .. i] end; t[6] = _G.ContainerFrame7; return t end
+        _G.OpenAllBags = function() for _, f in ipairs(frames()) do f:Show() end end
+        _G.CloseAllBags = function() for _, f in ipairs(frames()) do f:Hide() end end
+        _G.ToggleAllBags = function() if frames()[1]:IsShown() then _G.CloseAllBags() else _G.OpenAllBags() end end
+    end
+end
+for _, combined in ipairs({ true, false }) do
+    T["test_forever_mouse_player_with_gamepad_support_gets_ours_" .. (combined and "combined" or "separate")] = function()
+        local ns = setup({ before = forever(combined) })
+        eq(ns.Bags.active, true, "not stood down: the mouse interface style is in use")
+        eq(ns.Swap.Reason("bags"), nil, "no stand-down reason")
+        _G.ToggleAllBags()
+        for _, n in ipairs({ "ContainerFrameCombinedBags", "ContainerFrame1", "ContainerFrame7" }) do
+            eq(_G[n]:IsVisible(), false, n .. " not on screen (no stray Blizzard bag frame)")
+        end
+        eq(_G.TorporSimBagFrame:IsShown(), true, "ours open")
+        _G.BankFrame:Show()
+        eq(_G.BankFrame:GetAlpha(), 0, "bank covered by ours"); eq(ns.Bags.bank, true)
+        clean()
+    end
 end
 
 function T.test_butler_tint_and_rank_marks_on_our_buttons()

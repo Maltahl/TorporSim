@@ -122,6 +122,8 @@ local function page(...)
     _G.GetGuildRosterInfo = function(i) return unpack(roster[i]) end
     _G.GetGuildRosterLastOnline = function() return 0, 0, 3, 2 end
     _G.GetGuildRosterMOTD = function() return "Raid at 8" end
+    _G.IsInGuild = function() return true end
+    _G.GetGuildInfo = function() return "Aggro" end
     _G.SendChatMessage = function(m, ch) sent[#sent + 1] = { m, ch } end
     GC = assert(loadfile(Mock.addon_dir .. "/GuildChat.lua"))("TorporSim", ns)
     assert(built and built[1] == "gchat")
@@ -130,14 +132,15 @@ local function page(...)
     built[2](pane); built[3]()
     return ns, GC, GC.view, lists, sent
 end
-local function unpage() _G.CreateFrame, _G.GetNumGuildMembers, _G.GetGuildRosterInfo, _G.GetGuildRosterLastOnline, _G.GetGuildRosterMOTD, _G.SendChatMessage = nil, nil, nil, nil, nil, nil end
+local function unpage() _G.CreateFrame, _G.GetNumGuildMembers, _G.GetGuildRosterInfo, _G.GetGuildRosterLastOnline, _G.GetGuildRosterMOTD, _G.SendChatMessage, _G.IsInGuild, _G.GetGuildInfo = nil, nil, nil, nil, nil, nil, nil, nil end
 
 -- the page builds and refreshes on catch-all frames: roster rows, "x/y online", chat lines; Enter sends only what was typed
 function T.test_page_builds_roster_and_chat_on_fake_frames()
     local _, GC, v, lists, sent = page()
     local rows = lists.TorporSimGuildChatRoster
     assert(v.count.text == "1/2 online" and #rows == 1 and rows[1].name.text == "Bo", tostring(v.count.text))
-    assert(v.motd.text:find("Raid at 8", 1, true) and v.chat.msgs[1]:find("[Bo]", 1, true) and v.chat.msgs[1]:find("hello", 1, true))
+    local all = table.concat(v.chat.msgs, "\n")
+    assert(v.motd.text:find("Raid at 8", 1, true) and all:find("Bo: hello", 1, true) and all:find("Message of the Day: \"Raid at 8\"", 1, true), all)
     v.off = true; GC.Refresh()
     assert(#rows == 2 and rows[2].sub.text == "last on 3d")
     assert(#sent == 0, "nothing is sent by itself")

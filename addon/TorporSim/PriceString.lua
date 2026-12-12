@@ -19,15 +19,37 @@ local function pc(f, ...) if type(f) ~= "function" then return nil end local ok,
 local function now() return num(pc(_G.time)) or os.time() end
 
 ---------------------------------------------------------------- sources (M3): (id, ah) -> copper | nil
+-- the scan row through Market's RMT guard (Market.Guarded, 4.20.1): a gold seller's 90g listing is no lowest or market value
 local function scanItem(id, ah)
-    local A = ns.AH
+    local A, M = ns.AH, ns.Market
     local st = A and A.Latest and pc(A.Latest, ah)
     local e = type(st) == "table" and type(st.items) == "table" and st.items[id]
-    return type(e) == "table" and e or nil
+    if type(e) ~= "table" then return nil end
+    local g = M and M.GuardedAt and pc(M.GuardedAt, st, id)
+    return type(g) == "table" and g or e
 end
+-- history points of the last `days`, without those over the item's RMT cap
 local function points(id, ah, days)
-    local P = ns.PriceHistory
-    return P and P.Range and pc(P.Range, id, ah, now() - days * DAY) or {}
+    local P, A, M = ns.PriceHistory, ns.AH, ns.Market
+    local pts = P and P.Range and pc(P.Range, id, ah, now() - days * DAY) or {}
+    local cap = M and M.CapOf and A and A.Latest and pc(M.CapOf, pc(A.Latest, ah), id)
+    if not cap then return pts end
+    -- Market.SaneSeries' rule: a point whose lowest is over the cap goes; else its averages over the cap are cut to its lowest
+    local out = {}
+    for _, p in ipairs(pts) do
+        local lo = pos(p.min) or pos(p.median) or pos(p.mv) or pos(p.avg)
+        if lo and lo <= cap then
+            local c = p
+            for _, k in ipairs({ "mv", "median", "avg", "max", "close" }) do
+                if (pos(p[k]) or 0) > cap then
+                    if c == p then c = {}; for k2, x in pairs(p) do c[k2] = x end end
+                    c[k] = lo
+                end
+            end
+            out[#out + 1] = c
+        end
+    end
+    return out
 end
 -- average of daily market values over the last `days` (a day = the mean of its points)
 local function avgDays(days)

@@ -101,13 +101,42 @@ function T.test_error_in_build_restores_blizzard()
 end
 
 function T.test_gamepad_steps_aside()
+    -- gamepad mode is the gamepad interface style; gamepad support merely being on (C_GamePad.IsEnabled) is not
     local ns, st, mf = setup({ letters = letters() })
     _G.C_GamePad = { IsEnabled = function() return true end }
+    _G.C_InputInterfaceStyle = { GetCurrentStyle = function() return 1 end }
     st.open()
     eq(mf:GetAlpha(), 1, "gamepad: Blizzard's mailbox"); assert(not (_G.TorporSimMailFrame and _G.TorporSimMailFrame:IsShown()))
-    _G.CloseMail(); _G.C_GamePad = nil
+    eq(ns.Swap.Reason("mail"), "Gamepad mode: using the game's mailbox", "Settings > Windows shows why")
+    _G.CloseMail(); _G.C_InputInterfaceStyle = { GetCurrentStyle = function() return 0 end }
     st.open()
-    eq(mf:GetAlpha(), 0, "next visit without the gamepad: ours")
+    eq(mf:GetAlpha(), 0, "next visit with the mouse style (gamepad support still on): ours")
+end
+
+-- 4.20.1: TradeSkillMaster loaded for prices, its mail window not in use (its default-UI button or its mail off): ours takes over
+local function tsm(ns) _G.C_AddOns = { IsAddOnLoaded = function(n) return n == "TradeSkillMaster" end } end
+function T.test_tsm_loaded_but_default_ui_ours_takes_over()
+    local ns, st, mf = setup({ letters = letters(), before = tsm })
+    st.open()
+    W.Advance(1, 0.1)
+    assert(_G.TorporSimMailFrame and _G.TorporSimMailFrame:IsShown(), "ours open: TSM's own mail window is not showing")
+    eq(mf:GetAlpha(), 0, "Blizzard's covered")
+    eq(ns.Swap.Reason("mail"), nil)
+end
+
+function T.test_tsm_mail_window_showing_steps_aside_then_default_ui_button()
+    local ns, st, mf = setup({ letters = letters(), before = tsm })
+    st.open()
+    mf:SetScale(0.001) -- TSM's window is up: it shrinks the game's mailbox out of sight (any of alpha/scale/offscreen/hidden parent)
+    W.Advance(1, 0.1)
+    assert(not (_G.TorporSimMailFrame and _G.TorporSimMailFrame:IsShown()), "ours stays off while TSM's mail window shows")
+    assert(ns.Swap.Reason("mail"), "Settings shows why")
+    mf:SetScale(1) -- the player presses TSM's default-UI button: the game's mailbox is back on screen
+    W.Advance(1, 0.1)
+    assert(_G.TorporSimMailFrame and _G.TorporSimMailFrame:IsShown(), "ours takes over")
+    eq(ns.Swap.Reason("mail"), nil)
+    _G.CloseMail()
+    eq(_G.TorporSimMailFrame:IsShown(), false)
 end
 
 function T.test_other_replacer_steps_aside()

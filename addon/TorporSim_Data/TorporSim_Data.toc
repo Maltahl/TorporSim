@@ -2,6 +2,7 @@
 ## Title: TorporSim Data
 ## Notes: TorporSim's item, item set and dungeon boss tables. TorporSim loads it when needed.
 ## Author: TorporSim
+## IconTexture: Interface\AddOns\TorporSim\Media\torporsim_icon
 ## X-License: GPL-3.0-or-later
 ## Dependencies: TorporSim
 ## LoadOnDemand: 1

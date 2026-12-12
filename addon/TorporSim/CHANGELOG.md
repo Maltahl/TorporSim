@@ -1,5 +1,19 @@
 # TorporSim changelog
 
+## 4.20.1 (2026-12-12)
+Update TorporSync to 0.4.2 together with this version.
+
+- Scan server: one button in Settings (or `/tsim items`) reads every item the game knows and TorporSync sends the list to the guild site. You can pause, resume or stop it, and it carries on after a /reload or logout.
+- The auction house scan bar shows its text again (it was hidden under the bar).
+- Loot council votes no longer get mixed up with shared raid cooldowns: each has its own lane.
+- Auction house: gold sellers' listings (prices far above the market) no longer count in TorporSim's prices, the tooltip or what you share with the guild. The Market detail pane lines up again.
+- No more "TorporSim has been blocked from an action" popup when you log in.
+- Tidier AddOn list: TorporSim's icon on all its parts, and the inboxes sit under TorporSim.
+- On Forever, TorporSim's bags, bank and mail take over Blizzard's windows again, also with gamepad support or TradeSkillMaster on. If a window is off, Settings > Windows tells you why.
+- Trainer marks show in Forever's trainer window again.
+- Guild > Chat: channels with unread counts, class-coloured lines with level and time, day separators, and a wider roster.
+- TorporSync 0.4.1 fixed the install of the guild zip: TorporSim, TorporSim_Data and TorporSim_Guild each go in their own AddOns folder, so the main addon updates too.
+
 ## 4.20.0 (2026-12-12)
 Update TorporSync to 0.4.0 together with this version.
 
