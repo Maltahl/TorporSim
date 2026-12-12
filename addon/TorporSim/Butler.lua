@@ -1177,7 +1177,7 @@ function B.ScanTrainer()
     local Lg = ns.Log
     local svc = Lg and Lg.TrainerServices and (Lg.TrainerServices()) or {} -- F042: the one scan (service kind found by value)
     local W = ns.Way
-    local _, x, y = W and W.PlayerPos and W.PlayerPos()
+    local x, y; if W and W.PlayerPos then x, y = select(2, W.PlayerPos()) end -- not "W and f()": that keeps only the map
     cdb().trainer = { at = num(pc(_G.time)) or 0, npc = pc(_G.UnitName, "npc"), zone = pc(_G.GetRealZoneText), sub = pc(_G.GetSubZoneText), x = x, y = y, services = svc }
 end
 function B.Trainer() local t = cdb().trainer; return type(t) == "table" and t or nil end

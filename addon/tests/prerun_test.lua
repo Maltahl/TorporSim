@@ -148,4 +148,14 @@ function T.test_pickup_route_skips_chain_behind_a_log_step_and_low_steps()
     for _, s in ipairs(r2.stops) do assert(s.giver ~= "Old Bob", "low level step") end
 end
 
+-- 4.20.2 bug B: with no `from` the route starts at the player (Way.PlayerPos -> map, x, y). Standing in a giver's zone (the owner in
+-- Stormwind, Sunken Temple's first giver there) used to drop x/y ("a and b and f()" keeps one value) and the whole page came up empty.
+function T.test_pickup_route_from_the_player_in_a_givers_zone()
+    local ns, d = setup()
+    ns.Way.PlayerPos = function() return 1436, 2, 3 end
+    local ok, r = pcall(ns.Journal.PickupRoute, d.inst[1], 20, nil)
+    assert(ok, tostring(r))
+    assert(r.stops[1].giver == "Gil", r.stops[1].giver) -- Gil (Westfall 1, 2) is the nearest to (2, 3)
+end
+
 return T

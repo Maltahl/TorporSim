@@ -1,5 +1,15 @@
 # TorporSim changelog
 
+## 4.20.2 (2026-12-12)
+No TorporSync update needed (still 0.4.2). After installing, restart the game once (not just /reload).
+
+- "Dungeons for your plan" lists only real dungeons again. Questing zones (Azshara, Tanaris, Felwood...) no longer show as empty cards; plans you already imported are fixed, no re-import needed.
+- Sunken Temple shows its bosses, loot and wanted items again. Your plan and the guild data called it "The Temple of Atal'Hakkar", so the two never joined. The same name fix covers Blackrock Spire's wings, Onyxia's Lair, The Barrow Deeps and Hyjal Summit.
+- Dungeon pages that opened empty are fixed (it broke whenever a quest giver stood in your zone, e.g. Stormwind): Sunken Temple, The Stockade, Deadmines, Gnomeregan, the SM wings, RFD and City of Dalaran among others.
+- The Scan server button and its progress bar now show in the game's Settings and in TorporSim's own Settings tab, also while the auction house window is closed. `/tsim item` works as well as `/tsim items`.
+- The Scan server takes about 50 minutes instead of about 3.5 hours: it walks the Classic item range (1-26000) and Forever's range (200000-300000) plus every known, holiday and previously scanned item id, and skips junk rows (Deprecated, OLD, Monster -, test). A scan you started before this update keeps every item it found and finishes under the new list.
+- The Market header no longer overlaps: the auction house status strip sits left of the Search button and shortens itself with a tooltip when the window is narrow.
+
 ## 4.20.1 (2026-12-12)
 Update TorporSync to 0.4.2 together with this version.
 

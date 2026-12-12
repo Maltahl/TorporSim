@@ -418,4 +418,15 @@ function T.test_run_card_keeps_the_full_name_for_run_again()
     eq(e.slots[1].full, "Aki Bear"); eq(e.slots[2].full, nil, "not our own")
 end
 
+-- 4.20.2 name scan: the guild data says "Sunken Temple" and "Lower/Upper Blackrock Spire"; "st" only knew "Temple of Atal'Hakkar"
+-- and "brs" only "Blackrock Spire", so with the guild data installed "LFM ST" and "LFM BRS" were no dungeon at all
+function T.test_st_and_brs_with_the_guild_data_names()
+    local _, L = setup()
+    L.SetInstances({ { n = "Sunken Temple", lo = 50, hi = 60 }, { n = "Lower Blackrock Spire", lo = 55, hi = 60 }, { n = "Upper Blackrock Spire", lo = 59, hi = 60 } })
+    chat(L, "LFM ST need tank", "Aki Bear")
+    eq(cats(L.Get("Aki Bear")), "Sunken Temple")
+    chat(L, "LF2M brs", "Bo Wolf")
+    eq(cats(L.Get("Bo Wolf")), "Lower Blackrock Spire") -- "brs" tries Lower before Upper (the 5-man wing)
+end
+
 return T

@@ -1253,7 +1253,7 @@ do
             run = function(a)
                 if not R.CanLead() then return false end
                 local C = ns.Compat
-                local _, lk = C and C.ItemInfo and C.ItemInfo(a.item)
+                local lk; if C and C.ItemInfo then lk = select(2, C.ItemInfo(a.item)) end
                 return { label = L["Open roll"], click = function() R.Open(type(lk) == "string" and lk or ("item:" .. a.item), { secs = a.secs }) end }
             end })
         Tools.Register("rolls.announce", { kind = "prepare", desc = "Prepare the 'announce winner' button for the decided /roll (sent only when the player clicks it)",

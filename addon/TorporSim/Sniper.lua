@@ -338,7 +338,7 @@ function N.Build(parent)
             local r = h and row(i) or rows[i]
             if r then
                 if h then
-                    local n, ic, q = M and M.Info and M.Info(h.id)
+                    local n, ic, q; if M and M.Info then n, ic, q = M.Info(h.id) end
                     r.icon:SetItem(ic or pc(_G.C_Item and _G.C_Item.GetItemIconByID, h.id), q)
                     r.name:SetText(n or (M and M.NameOf and M.NameOf(h.id)) or ("#" .. h.id))
                     r.sub:SetText(string.format(L["x%.0f, max %s"], h.qty, Th.Coin(h.max)))

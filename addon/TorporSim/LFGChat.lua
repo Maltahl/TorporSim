@@ -80,9 +80,9 @@ local ABBREV = {
     bfd = { "blackfathom deeps" }, stockade = { "stockade" }, stocks = { "stockade" }, gnome = { "gnomeregan" }, gnomer = { "gnomeregan" },
     rfk = { "razorfen kraul" }, rfd = { "razorfen downs" }, sm = { "scarlet monastery" }, gy = { "scarlet monastery: graveyard" },
     lib = { "scarlet monastery: library" }, arm = { "scarlet monastery: armory" }, cath = { "scarlet monastery: cathedral" },
-    ulda = { "uldaman" }, zf = { "zulfarrak" }, mara = { "maraudon" }, st = { "temple of atalhakkar" }, sunken = { "temple of atalhakkar" },
+    ulda = { "uldaman" }, zf = { "zulfarrak" }, mara = { "maraudon" }, st = { "sunken temple", "temple of atalhakkar" }, sunken = { "sunken temple", "temple of atalhakkar" },
     brd = { "blackrock depths" }, lbrs = { "lower blackrock spire", "blackrock spire" }, ubrs = { "upper blackrock spire", "blackrock spire" },
-    brs = { "blackrock spire" }, strat = { "stratholme" }, scholo = { "scholomance" }, dme = { "dire maul: east" }, dmw = { "dire maul: west" },
+    brs = { "blackrock spire", "lower blackrock spire" }, strat = { "stratholme" }, scholo = { "scholomance" }, dme = { "dire maul: east" }, dmw = { "dire maul: west" },
     dmn = { "dire maul: north" }, ony = { "onyxias lair" }, onyxia = { "onyxias lair" }, hyjal = { "hyjal summit" },
     barrow = { "barrow deeps" },
 }

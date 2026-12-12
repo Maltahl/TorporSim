@@ -3,7 +3,7 @@
 local here = (debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".")
 local Mock = dofile(here .. "/wow_mock.lua")
 local T = {}
-local KEEP = { "GetTime", "time", "InCombatLockdown", "C_Timer", "C_Item", "C_TooltipInfo", "print" }
+local KEEP = { "GetTime", "time", "InCombatLockdown", "C_Timer", "C_Item", "C_TooltipInfo", "print", "TorporSimData", "TorporSimCharDB" }
 local function eq(a, b, w) assert(a == b, (w or "") .. ": " .. tostring(a) .. " ~= " .. tostring(b)) end
 
 local clock, requests, exists, info, combat
@@ -11,6 +11,7 @@ local function setup(maxId, keepDB)
     local db = keepDB and _G.TorporSimDB
     Mock.reset()
     _G.TorporSimDB = db or {}
+    _G.TorporSimData, _G.TorporSimCharDB = { ScanIds = {} }, nil
     clock, requests, combat = 100, {}, false
     exists = { [2] = true, [5] = true, [7] = true }
     info = {
@@ -29,7 +30,7 @@ local function setup(maxId, keepDB)
         GetItemInfo = function(id)
             local r = info[id]
             if not r then return nil end
-            return r[1], "|cff9d9d9d|Hitem:" .. id .. "|h[" .. r[1] .. "]|h|r", r[2], r[3], r[4], "Armor", "Mail", 1, r[5], 1, r[6], r[7], r[8]
+            return r[1], "|cff9d9d9d|Hitem:" .. id .. "|h[" .. r[1] .. "]|h|r", r[2], r[3], r[4], "Armor", "Mail", 1, r[5], 1, r[6], r[7], r[8], 1, r[9] or 0
         end,
         GetItemStats = function(link) if link:find("item:5|") then return { ITEM_MOD_STAMINA_SHORT = 4, RESISTANCE0_NAME = 66 } end return {} end,
     }
@@ -41,14 +42,15 @@ local function setup(maxId, keepDB)
             { leftText = "Requires Level 15" }, { leftText = "", price = 104 } } }
     end }
     local ns = Mock.load("AH", "ItemScan", "Tools")
-    ns.ItemScan.MAX_ID = maxId or 10
+    ns.ItemScan.MAX_ID = maxId or 10 -- the deep scan's top id
+    ns.ItemScan.RANGES = { { 1, maxId or 10 } } -- the default scan's ranges + TorporSimData.ScanIds + the ids met before
     return ns.ItemScan, ns
 end
 local function run(I, secs, dt)
     dt = dt or 0.05
     for _ = 1, math.floor(secs / dt + 0.5) do clock = clock + dt; I.Tick(dt) end
 end
-local function counted(I) local r = _G.TorporSimDB.itemScan.run; while r.cnext <= r.max do I.Tick(0) end end -- the count phase (no requests)
+local function counted() end -- 4.20.2: no count phase (DoesItemExistByID is true for nearly every id on Forever); the total is the id list
 local function answerAll(I) local l = {}; for _, id in ipairs(requests) do l[#l + 1] = id end; for _, id in ipairs(l) do I.OnLoaded(id, info[id] ~= nil) end end
 
 function T.test_max_id_covers_the_addon_data_with_margin()
@@ -113,21 +115,89 @@ function T.test_governor_caps_rate_and_in_flight_and_slows_on_slow_frames()
     assert(I.nwait <= I.INFLIGHT, "no burst after a hitch")
 end
 
-function T.test_progress_counts_known_items_first_then_shows_real_percent_and_time_left()
-    local I = setup(100000)
-    for i = 1, 400 do exists[i] = true end -- 400 known ids among 100,000
+-- 4.20.2 bug D: the % and the time left use the real number of ids to ask from the first second (4.20.1 counted 1..500000 first)
+function T.test_progress_shows_real_percent_and_time_left_from_the_start()
+    local I = setup(400)
+    for i = 1, 400 do exists[i] = true end
     I.Start()
     I.Tick(0.05)
     local p = I.Progress()
-    assert(p.text:find("Counting"), "first the count: " .. p.text); eq(p.pulse, true)
-    run(I, 3)
-    eq(_G.TorporSimDB.itemScan.run.total, 400, "known ids counted")
-    answerAll(I); requests = {}
+    local r = _G.TorporSimDB.itemScan.run
+    eq(r.total, 400, "the list's size is the 100 %")
+    assert(p.frac and not p.pulse, "a real percent at once")
+    assert(p.text:find("left"), "time left at once: " .. p.text)
+    assert(p.text:find("about 0:1%d left") or p.text:find("about 0:09 left"), "400 ids at 40 a second: about 10 s: " .. p.text)
     run(I, 6); answerAll(I)
     p = I.Progress()
+    assert(math.abs(p.frac - r.done / 400) < 1e-9 and r.done >= 60 and r.done < 400, "percent of the list: " .. r.done)
+end
+
+-- 4.20.2 bug D: the default scan asks the Classic base range, the shipped list and the ids the player has seen; nothing else
+function T.test_default_scan_asks_only_likely_forever_ids()
+    local I = setup(10, false)
+    for i = 1, 10 do exists[i] = true end
+    for _, id in ipairs({ 25, 250608, 255727, 270000, 286429, 290001 }) do exists[id] = true end
+    _G.TorporSimData.ScanIds = { 25, 270000 }
+    _G.TorporSimDB.ah = { ["R-Alliance"] = { items = { [250608] = { 1, 2, 3 } } } }
+    _G.TorporSimDB.chars = { ["A-R"] = { bags = { { 255727, 1, "item:255727" } }, loc = { bank = { { 25, 2 } } } } }
+    _G.TorporSimCharDB = { log = { loot = { { id = 286429 } }, bank = { { id = 290001 } } } }
+    I.Start()
+    eq(_G.TorporSimDB.itemScan.run.total, 16, "1..10 + 6 listed or seen ids")
+    run(I, 2)
+    eq(table.concat(requests, ","), "1,2,3,4,5,6,7,8,9,10,25,250608,255727,270000,286429,290001", "only the list, in id order")
+end
+
+-- coordinator 2026-12-12: only junk rows are left out (owner's scan: "Deprecated Old Belt", "OLDRecruit's Belt"); an item is never
+-- "modern" for its expansion or a high id
+function T.test_only_junk_names_are_left_out()
+    local I = setup()
+    info[2][1] = "OLDRecruit's Belt"
+    info[5][1] = "Deprecated Old Boots"
+    info[7][9] = 10 -- expansionID 10: kept
+    I.Start(); run(I, 0.5); answerAll(I); run(I, 0.1)
+    local d = _G.TorporSimDB.itemScan
+    eq(d.items[2], nil); eq(d.items[5], nil)
+    assert(d.items[7], "an item with a high expansion is kept")
+    for _, n in ipairs({ "Monster - Axe, Horde", "Test Sword", "Sword of the test" }) do eq(I.Junk(n), true, n) end
+    for _, n in ipairs({ "Testament of Hope", "Bold Leggings", "Old Blade", "Contest Winner's Tabard" }) do eq(I.Junk(n), false, n) end
+end
+
+-- 4.20.2: "Deep scan" keeps the 4.20.1 walk over every id (still dropping modern items)
+function T.test_deep_scan_walks_every_id()
+    local I = setup(10)
+    I.RANGES = { { 1, 3 } }
+    I.Command("deep")
     local r = _G.TorporSimDB.itemScan.run
-    assert(math.abs(p.frac - r.done / 400) < 1e-9 and r.done > 100 and r.done < 400, "percent of known items: " .. r.done)
-    assert(p.text:find("left"), "time left: " .. p.text)
+    eq(r.mode, "deep"); eq(r.total, 10)
+    run(I, 1)
+    eq(table.concat(requests, ","), "2,5,7", "every id the client knows up to MAX_ID")
+    I.Command("deep"); eq(_G.TorporSimDB.itemScan.run.mode, "deep", "a running scan is not restarted")
+end
+
+-- 4.20.2: the owner's 4.20.1 run (a walk over 1..500000 with a counted total) carries on as a default scan after the update:
+-- what it read stays, the unanswered ids are asked again, the walk goes on above its place, the total is the real rest
+function T.test_a_4201_run_is_migrated_not_lost()
+    local I = setup(10)
+    for i = 1, 10 do exists[i] = true end
+    _G.TorporSimDB.itemScan = { v = 1, partial = true, items = { [2] = "Linen Cloth\t1", [30000] = "Modern Thing\t3", [270000] = "Forever Gown\t2" },
+        changed = { [30000] = "" }, recipes = {}, rchanged = {},
+        run = { next = 6, max = 500000, started = 5, found = 1, done = 3, total = 480000, cnext = 500001, pending = { [5] = true } } }
+    I = setup(10, true)
+    _G.TorporSimData.ScanIds = { 270000 }
+    for i = 1, 10 do exists[i] = true end
+    I.OnEvent("PLAYER_ENTERING_WORLD", false, true) -- the first login with 4.20.2
+    run(I, I.SETTLE + 1)
+    local r = _G.TorporSimDB.itemScan.run
+    eq(r.mode, "fast"); eq(r.cnext, nil); eq(r.max, nil)
+    eq(r.total, 3 + 1 + 7, "done + the unanswered id + ids 6..10, 30000 (an earlier scan's item) and 270000")
+    eq(_G.TorporSimDB.itemScan.items[2], "Linen Cloth\t1", "kept")
+    eq(_G.TorporSimDB.itemScan.items[270000], "Forever Gown\t2", "a listed Forever item above the base range is kept")
+    eq(_G.TorporSimDB.itemScan.items[30000], "Modern Thing\t3", "every item the 4.20.1 walk found is kept")
+    eq(_G.TorporSimDB.itemScan.changed[30000], "", "and its change mark")
+    eq(table.concat(requests, ","), "5,6,7,8,9,10", "the unanswered id again, then on from its place (270000: no client row here)")
+    answerAll(I); run(I, 0.2)
+    eq(_G.TorporSimDB.itemScan.run, nil, "finished")
+    assert(_G.TorporSimDB.itemScan.items[5] and _G.TorporSimDB.itemScan.items[7], "the rest read")
 end
 
 function T.test_pauses_in_combat_and_on_request()
@@ -187,7 +257,9 @@ function T.test_reload_asks_again_exactly_the_unanswered_items_on_sparse_ids()
     I.OnEvent("PLAYER_ENTERING_WORLD", false, true) -- /reload
     run(I, I.SETTLE + 1)
     for id in pairs(asked) do local again = false; for _, r in ipairs(requests) do if r == id then again = true end end; assert(again, "unanswered " .. id .. " asked again") end
-    eq(_G.TorporSimDB.itemScan.run.done, done, "no drift in done")
+    local r2, skipped = _G.TorporSimDB.itemScan.run, 0
+    for id = nx, r2.next - 1 do if not exists[id] then skipped = skipped + 1 end end
+    eq(r2.done, done + skipped, "no drift in done: only the ids without a client row since then")
     assert(_G.TorporSimDB.itemScan.run.next >= nx, "the walk goes on from where it was")
     local n = #requests
     I.OnEvent("PLAYER_ENTERING_WORLD", false, false) -- a plain loading screen: nothing re-asked
@@ -274,6 +346,81 @@ function T.test_slash_and_john_status()
     local r = ns.Tools.Call("items.scan_status", {}).r
     eq(r.running, false)
     assert(out[1]:find("server scan started"), "says it started")
+end
+
+-- coordinator 2026-12-12: a 4.20.1 run past the new list's last id finishes at once with what it found, instead of walking on to
+-- 500000 (the owner's run at 51436 still has the ~10.7k listed Forever ids above it: a few minutes, then it finishes)
+function T.test_a_4201_run_past_the_list_finishes_with_its_items()
+    local I = setup(10)
+    local items = {}
+    for i = 1, 10 do items[i] = "Item " .. i .. "\t1" end
+    _G.TorporSimDB.itemScan = { v = 1, partial = true, items = items, changed = {}, recipes = {}, rchanged = {},
+        run = { next = 51436, max = 500000, started = 5, found = 10, done = 51435, total = 500000, cnext = 500001, pending = {} } }
+    I = setup(10, true)
+    I.OnEvent("PLAYER_ENTERING_WORLD", false, true)
+    run(I, I.SETTLE + 1)
+    local d = _G.TorporSimDB.itemScan
+    eq(d.run, nil, "finished"); eq(#requests, 0, "nothing asked")
+    eq(d.n, 10, "every found item in the finished dump"); assert(d.at, "a finished scan: TorporSync uploads it")
+end
+
+-- coordinator 2026-12-12: the owner's 4.20.1 scan found 14 Forever holiday items outside both ranges (33154..74611): a resumed run
+-- keeps them, and the default list asks them (shipped in ScanIds and taken from the earlier scan's items)
+local HOLIDAY = { 33154, 34085, 34086, 34087, 34261, 34262, 34319, 44803, 46102, 46362, 49311, 49715, 74610, 74611 }
+function T.test_a_resumed_run_keeps_the_holiday_items()
+    local I = setup(10)
+    local items = { [2] = "Linen Cloth\t1" }
+    for _, id in ipairs(HOLIDAY) do items[id] = "Holiday " .. id .. "\t1" end
+    _G.TorporSimDB.itemScan = { v = 1, partial = true, items = items, changed = {}, recipes = {}, rchanged = {},
+        run = { next = 51436, max = 500000, started = 5, found = 15, done = 51435, total = 500000, cnext = 500001, pending = {} } }
+    I = setup(10, true)
+    I.RANGES = { { 1, 10 }, { 200, 205 } }
+    _G.TorporSimData.ScanIds = HOLIDAY
+    for _, id in ipairs(HOLIDAY) do exists[id] = true end
+    I.OnEvent("PLAYER_ENTERING_WORLD", false, true)
+    run(I, I.SETTLE + 1); answerAll(I); run(I, 0.2)
+    local d = _G.TorporSimDB.itemScan
+    eq(d.run, nil, "finished")
+    eq(table.concat(requests, ","), "74610,74611", "above its place: the two holiday ids left")
+    for _, id in ipairs(HOLIDAY) do eq(d.items[id], "Holiday " .. id .. "\t1", "kept " .. id) end
+    eq(d.n, 15)
+    I.Start()
+    local l = I.List()
+    local inList = {}
+    for _, id in ipairs(l) do inList[id] = true end
+    for _, id in ipairs(HOLIDAY) do assert(inList[id], "the next scan asks " .. id) end
+    eq(#l, 10 + 6 + 14, "both ranges whole + the holiday ids")
+end
+
+-- review r1: after an update with only /reload the client has not loaded the new ScanIds.lua (a new file needs a game restart):
+-- no silent short scan; the scan says so and a migrated run waits
+function T.test_without_the_shipped_list_the_scan_asks_for_a_restart()
+    local I = setup()
+    _G.TorporSimData = {} -- TorporSim_Data loaded, its new file not
+    local out, keep = {}, _G.print
+    _G.print = function(s) out[#out + 1] = s end
+    I.Start()
+    _G.print = keep
+    eq(_G.TorporSimDB.itemScan.run, nil, "not started")
+    assert(table.concat(out, "\n"):find("restart the game"), table.concat(out, "\n"))
+    _G.TorporSimDB.itemScan.run = { next = 4, max = 500000, done = 1, found = 1, total = 9, cnext = 500001 }
+    run(I, 2)
+    eq(#requests, 0, "a 4.20.1 run waits for the list")
+    assert(I.Progress().text:find("restart the game"), I.Progress().text)
+end
+
+-- review r1: the list is rebuilt each session and the player's ids grow: the total follows (never past 100 % while it runs)
+function T.test_total_follows_a_list_that_grew_since_the_last_session()
+    local I = setup(10)
+    for i = 1, 10 do exists[i] = true end
+    I.Start(); run(I, 0.1)
+    eq(_G.TorporSimDB.itemScan.run.total, 10)
+    I = setup(10, true)
+    for i = 1, 10 do exists[i] = true end
+    _G.TorporSimDB.ah = { ["R-Alliance"] = { items = { [250608] = {}, [250609] = {} } } }
+    I.OnEvent("PLAYER_ENTERING_WORLD", false, true)
+    run(I, I.SETTLE + 0.1)
+    eq(_G.TorporSimDB.itemScan.run.total, 12, "two new ids from an AH scan")
 end
 
 -- later test files share _G: put back every client global these tests replace

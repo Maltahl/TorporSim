@@ -171,5 +171,16 @@ function T.test_settings_names_the_torporsync_backup()
     assert(n and n:find("torporsync restore", 1, true) and n:find("closed", 1, true) and n:find("10", 1, true))
 end
 
+-- 4.20.2 bug C: the owner typed "/tsim item": it is the same command as /tsim items
+function T.test_tsim_item_is_an_alias_of_items()
+    local ns = setup({ "Json", "Export", "Track", "Import", "Wanted", "UI", "Settings" })
+    local called = {}
+    ns.ItemScan = { Command = function(r) called[#called + 1] = r end }
+    ns.UI.Slash("item status")
+    ns.UI.Slash("items pause")
+    assert(not joined():find("Unknown command", 1, true), joined())
+    assert(called[1] == "status" and called[2] == "pause", "both reach ItemScan.Command: " .. tostring(called[1]) .. "/" .. tostring(called[2]))
+end
+
 for k, f in pairs(T) do T[k] = function() local ok, e = pcall(f); _G.print = realprint; if not ok then error(e, 0) end end end
 return T

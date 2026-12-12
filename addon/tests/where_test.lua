@@ -58,15 +58,16 @@ function T.test_card_models_columns_and_item_tiles()
     local ns = Mock.load("Json", "Zones", "Journal", "Where")
     local W = ns.Where
     assert(W.Cols(560, 250) == 2 and W.Cols(800, 250) == 3 and W.Cols(1200, 250) == 3 and W.Cols(100, 250) == 1)
-    -- plan dungeons -> journal cards with quests, wanted badge and the expected gain; a plan name without guild data keeps name + gain
+    -- plan dungeons -> journal cards with quests, wanted badge and the expected gain; a plan name the guild data does not know is no card
+    -- (4.20.2), without guild data it keeps name + gain
     local p = { runs = { { 1584, 40.84 }, { 77, 2 } }, names = { zone = { [1584] = "Blackrock Depths", [77] = "Nowhere" } } }
     local insts = { { n = "Blackrock Depths", lv = "52-60", b = { { n = "Eviscerator", l = { { id = 9 } } } }, q = { { id = 1 }, { id = 2 } } } }
     local m = { instances = { { name = "Blackrock Depths", bosses = { { name = "Eviscerator", items = { { id = 9, owned = false } } } } } } }
     local c = W.DungeonCards(p, insts, m)
-    assert(#c == 2 and c[1].name == "Blackrock Depths" and c[1].lv == "52-60" and c[1].done == 1 and c[1].total == 2)
+    assert(#c == 1 and c[1].name == "Blackrock Depths" and c[1].lv == "52-60" and c[1].done == 1 and c[1].total == 2)
     assert(c[1].extra == "+40.8 EP expected" and c[1].wanted.total == 1 and c[1].plan == "Blackrock Depths", c[1].extra)
-    assert(c[2].name == "Nowhere" and c[2].lv == "" and not c[2].wanted)
-    assert(#W.DungeonCards(p, nil, nil) == 2, "no guild data: still the plan's list")
+    local n = W.DungeonCards(p, nil, nil)
+    assert(#n == 2 and n[2].name == "Nowhere" and n[2].lv == "" and not n[2].wanted, "no guild data: still the plan's list")
     -- zones -> cards: LV, hub + why on the small line, quest count from zq
     local z = W.ZoneCards({ zones = { { name = "Feralas", levels = { 44, 52 }, hub = "Feathermoon Stronghold", why = "Contested zone (PvP realm); right at your level", nearby = {} } } },
         { Feralas = { {}, {}, {} } })
@@ -167,6 +168,37 @@ function T.test_train_next_copy_defers_to_trainer_overlay()
     assert(on:find("trainer window", 1, true), "a line points to the trainer window")
     local off = trainPageText(false)
     assert(off:find("Train now:", 1, true), "toggled back: the copy returns")
+end
+
+-- 4.20.2 bug A/B: the site's plan lists every zone with a wanted drop as a "run" (Tanaris, Feralas: rare mobs) and names Sunken Temple
+-- "The Temple of Atal'Hakkar" (AreaTable). Only real instances become cards; the alias puts that run on the Sunken Temple card.
+function T.test_dungeon_cards_only_real_instances_and_the_atal_hakkar_alias()
+    Mock.reset()
+    _G.CreateFrame = nil
+    _G.C_QuestLog = { IsQuestFlaggedCompleted = function() return false end }
+    local ns = Mock.load("Json", "Zones", "Journal", "Where")
+    local W = ns.Where
+    local p = { runs = { { 1477, 3.5 }, { 440, 0 }, { 16591, 0 }, { 1583, 1 }, { 1176, 2 }, { 2981, 0.5 } },
+        names = { zone = { [1477] = "The Temple of Atal'Hakkar", [440] = "Tanaris", [16591] = "Riverglades", [1583] = "Blackrock Spire", [1176] = "Zul'Farrak",
+            [2981] = "Hyjal Summit" } } }
+    -- Upper before Lower (the live guild data's order): "Blackrock Spire" is the 5-man Lower wing, never Upper
+    local insts = { { n = "Sunken Temple", lv = "50-60", b = { { n = "Gasher", l = { { id = 10783 } } } }, q = { { id = 1 } } },
+        { n = "Upper Blackrock Spire", lv = "59-60", q = {} }, { n = "Lower Blackrock Spire", lv = "55-60", q = {} }, { n = "Zul'Farrak", lv = "44-54", q = {} } }
+    local m = { instances = { { name = "The Temple of Atal'Hakkar", bosses = { { name = "Gasher", items = { { id = 10783, owned = false } } } } } } }
+    local c = W.DungeonCards(p, insts, m)
+    local got = {}
+    for _, x in ipairs(c) do got[#got + 1] = x.name end
+    -- the guild data has no raids: a Forever raid run (Hyjal Summit) keeps its card
+    assert(table.concat(got, "|") == "Sunken Temple|Zul'Farrak|Lower Blackrock Spire|Hyjal Summit", table.concat(got, "|"))
+    assert(ns.Journal.NameKeys("Lower Blackrock Spire")[1] ~= ns.Journal.NameKeys("Upper Blackrock Spire")[1] and #ns.Journal.NameKeys("Upper Blackrock Spire") == 1, "the wings never share a key")
+    assert(c[1].inst == insts[1] and c[1].lv == "50-60" and c[1].plan == "The Temple of Atal'Hakkar")
+    assert(c[1].wanted and c[1].wanted.total == 1, "the plan's wanted drops under the other name count on the card")
+    local J = ns.Journal
+    assert(J.NameKeys("The Temple of Atal'Hakkar")[1] == J.NameKeys("Sunken Temple")[1], "one key for both names")
+    -- no guild data: the questing zones still never become dungeon cards
+    got = {}
+    for _, x in ipairs(W.DungeonCards(p, nil, nil)) do got[#got + 1] = x.name end
+    assert(table.concat(got, "|") == "The Temple of Atal'Hakkar|Zul'Farrak|Blackrock Spire|Hyjal Summit", table.concat(got, "|"))
 end
 
 return T

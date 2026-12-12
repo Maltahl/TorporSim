@@ -445,23 +445,30 @@ function W.Cols(width, min) return math.max(1, math.min(3, math.floor((tonumber(
 -- (nil without TorporSim_Guild: name and gain only), m = Panels.DropModel, delta = ns.Delta
 function W.DungeonCards(p, insts, m, delta)
     local J = ns.Journal
-    local out = {}
+    local out, zone = {}, {}
+    for _, z in ipairs(ns.Zones or {}) do zone[z.name] = true end
     for _, e in ipairs(W.Dungeons(p)) do
         local want, inst = J and J.NameKeys(e.name)[1]
         for _, i in ipairs(J and insts or {}) do
             local k = J.NameKeys(i.n)
             if not inst and (k[1] == want or k[2] == want) then inst = i end
         end
-        local c = { key = inst and inst.n or e.name, name = inst and inst.n or e.name, lv = inst and inst.lv or "", kind = "dungeon", done = 0, total = 0,
-            extra = string.format(L["+%.1f EP expected"], e.gain), gain = e.gain, plan = e.name, inst = inst }
-        if inst then
-            c.done, c.total = J.QuestCount(inst)
-            c.complete = c.total > 0 and c.done == c.total
-            c.wanted = J.WantedFor(inst, m, delta)
+        -- 4.20.2: an older plan lists open-world zones as runs (a rare's drop in Tanaris); only instances are cards: with the guild data
+        -- one of its instances (J.ALIAS joins "The Temple of Atal'Hakkar" to "Sunken Temple") or a Forever raid (the guild data lists no
+        -- raids), without it anything but a questing zone
+        local raid = insts and J and J.ForeverRaid and J.ForeverRaid(e.name)
+        if (insts and (inst or raid)) or (not insts and not zone[e.name]) then
+            local c = { key = inst and inst.n or e.name, name = inst and inst.n or e.name, lv = inst and inst.lv or "", kind = "dungeon", done = 0, total = 0,
+                extra = string.format(L["+%.1f EP expected"], e.gain), gain = e.gain, plan = e.name, inst = inst }
+            if inst then
+                c.done, c.total = J.QuestCount(inst)
+                c.complete = c.total > 0 and c.done == c.total
+                c.wanted = J.WantedFor(inst, m, delta)
+            end
+            local JVw = ns.JournalView
+            if JVw and JVw.AddLooking then pcall(JVw.AddLooking, c) end -- F052: "3 looking" from the LFG chat
+            out[#out + 1] = c
         end
-        local JVw = ns.JournalView
-        if JVw and JVw.AddLooking then pcall(JVw.AddLooking, c) end -- F052: "3 looking" from the LFG chat
-        out[#out + 1] = c
     end
     return out
 end
@@ -597,7 +604,7 @@ local function itemTile(parent)
         local sh = _G.IsShiftKeyDown
         if not (self.id and sh and sh()) then return end
         local P = ns.Panels
-        local _, link = P and P.GetItem and P.GetItem(self.id)
+        local link; if P and P.GetItem then link = select(2, P.GetItem(self.id)) end
         pcall(_G.ChatEdit_InsertLink, link or ("item:" .. self.id))
     end)
     return b

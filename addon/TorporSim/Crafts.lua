@@ -1373,7 +1373,7 @@ local function pin(locs, label)
     end
     if #list > 0 then pcall(W.Set, list) end
 end
-local function playerPos() local W = ns.Way; local m, x, y = W and W.PlayerPos and W.PlayerPos(); return m and { map = m, x = x, y = y } or nil end
+local function playerPos() local W = ns.Way; if not (W and W.PlayerPos) then return nil end; local m, x, y = W.PlayerPos(); return m and x and y and { map = m, x = x, y = y } or nil end
 local function locsWithMaps(locs)
     local W = ns.Way
     for _, l in ipairs(locs) do if not l.map and W and W.MapByName then l.map = W.MapByName(l.zone) end end

@@ -456,8 +456,10 @@ function A.Cancel()
 end
 A.bars = {} -- every bar made: painted at once on Start (not on its next tick)
 function A.PaintBars() for _, b in ipairs(A.bars) do pcall(b.Paint, b) end end
--- the bar: gold fill, the text over it, Cancel; it reads A.Progress four times a second while its parent is shown
-function A.ProgressBar(parent, w)
+-- the bar: gold fill, the text over it, Cancel; it reads src (default A.Progress: AH scan, then the server item scan) ten times a
+-- second while its parent is shown. ItemScan.lua passes its own Progress and bare (no Pause/Cancel: its own buttons sit beside the
+-- bar) for the bars in Settings.
+function A.ProgressBar(parent, w, src, bare)
     local T = ns.Theme
     if not (_G.CreateFrame and T and T.Bar) then return nil end
     local f = _G.CreateFrame("Frame", nil, parent)
@@ -473,7 +475,7 @@ function A.ProgressBar(parent, w)
     local pause = T.Button(body, L["Pause"], 64, function() if f.p and f.p.onPause then f.p.onPause() end; A.PaintBars() end, false, 18) -- item scan only
     pause:SetPoint("RIGHT", cancel, "LEFT", -4, 0); pause:Hide()
     function f.Paint(_, t)
-        local p = A.Progress(t)
+        local p = (src or A.Progress)(t)
         f.shown, f.p = p and true or false, p
         if not p then body:Hide(); return end
         body:Show(); body:SetAlpha(p.alpha or 1)
@@ -482,10 +484,10 @@ function A.ProgressBar(parent, w)
             bar:Set(0.2 + 0.6 * (0.5 + 0.5 * math.sin(g * 3)), 1)
         else bar:Set(p.frac or 0, 1) end
         txt:SetText(p.text)
-        cancel:SetShown(p.cancel and true or false)
-        pause:SetShown(p.onPause and true or false)
+        cancel:SetShown(p.cancel and not bare and true or false)
+        pause:SetShown(p.onPause and not bare and true or false)
         if p.onPause then pause:SetText(p.paused and L["Resume"] or L["Pause"]); cancel:SetText(L["Stop"]) else cancel:SetText(L["Cancel"]) end
-        bar:SetPoint("RIGHT", p.onPause and -138 or -70, 0)
+        bar:SetPoint("RIGHT", bare and 0 or p.onPause and -138 or -70, 0)
     end
     f.body, f.txt, f.pause, f.cancel = body, txt, pause, cancel
     local acc = 0

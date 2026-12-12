@@ -453,8 +453,9 @@ function J.PickupRoute(inst, level, cls, from, pr)
     out.skipped = skipped
     if not from then
         local W = ns.Way
-        local map, x, y = W and W.PlayerPos and W.PlayerPos()
-        if map then from = { map = map, x = x, y = y } end
+        local map, x, y
+        if W and W.PlayerPos then map, x, y = W.PlayerPos() end -- not "W and f()": that keeps only map, and x - x then errors
+        if map and x and y then from = { map = map, x = x, y = y } end
     end
     local cur = from
     while #list > 0 do
@@ -570,9 +571,16 @@ end
 local function rlo(r) return tonumber(tostring(r or ""):match("^(%d+)")) or 0 end
 local function rhi(r) return tonumber(tostring(r or ""):match("(%d+)%s*$")) or rlo(r) end
 J.Lo, J.Hi = rlo, rhi
+-- one instance, other names (lowercase, no "the "): the plan and AtlasLoot use the AreaTable/AtlasLoot name, the guild data and the
+-- Forever journal theirs. Every name join (plan runs, cards, Open, drop list, BiS) goes through keys() below, so this is the one table.
+-- "blackrock spire" (AreaTable/AtlasLoot, one zone for both wings) is the 5-man Lower wing; the wings never share a key (a shared one made
+-- first-match lookups return Upper for Lower).
+J.ALIAS = { ["temple of atal'hakkar"] = "sunken temple", ["onyxias lair"] = "onyxia's lair", ["barrow deeps raid"] = "barrow deeps",
+    ["barrow deeps (raid)"] = "barrow deeps", ["blackrock spire"] = "lower blackrock spire" }
 -- "The Deadmines" / "Deadmines" / "Dire Maul: East" -> keys tried in order
 local function keys(name)
     local n = lc(name):gsub("^the ", "")
+    n = J.ALIAS[n] or n
     local base = n:match("^(.-):") or n:match("^(.-) %- ")
     return base and { n, base } or { n }
 end
@@ -922,7 +930,7 @@ function J.WantedFor(inst, m, delta)
     if type(m) ~= "table" then return nil end
     local exact, base
     for _, z in ipairs(m.instances or {}) do
-        local k = lc(z.name):gsub("^the ", "")
+        local k = keys(z.name)[1]
         local ks = keys(inst.n)
         if k == ks[1] then exact = z elseif ks[2] and k == ks[2] then base = z end
     end
@@ -1547,7 +1555,7 @@ function J.ZoneOf(inst)
     if not zoneIdx then
         zoneIdx = {}
         for _, z in ipairs(ns.Zones or {}) do
-            for _, dn in ipairs(z.dungeons or {}) do for _, k in ipairs(keys(dn:gsub("^Onyxias", "Onyxia's"))) do zoneIdx[k] = zoneIdx[k] or z end end
+            for _, dn in ipairs(z.dungeons or {}) do for _, k in ipairs(keys(dn)) do zoneIdx[k] = zoneIdx[k] or z end end
         end
     end
     local z = find(zoneIdx, inst.n or "")

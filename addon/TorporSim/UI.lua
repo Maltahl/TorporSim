@@ -205,8 +205,9 @@ UI.SetMinimap = toggleMinimap
 
 -- layout: "Export / import" on top (buttons + hint, the copy box stretching with the window, status + Import); below it a fixed
 -- 220 px options area in two columns (fits the 546 x 354 px minimum pane): sheet/bags and reminders left, tooltip (plan lines,
--- line budget, full-detail key), Pawn string and diagnostics right
-local OPT_H = 220
+-- line budget, full-detail key), Pawn string and diagnostics right; under them (4.20.2) the Scan server row (ItemScan.WindowRow)
+local SCAN_H = 26
+local OPT_H = 220 + SCAN_H
 local function buildIO(pane)
   local T = ns.Theme
   T.Section(pane, L["Export / import"], 0, 0)
@@ -257,9 +258,10 @@ local function buildIO(pane)
 
   -- options area: two columns
   local left = CreateFrame("Frame", nil, pane)
-  left:SetPoint("BOTTOMLEFT", 0, 0); left:SetPoint("TOPRIGHT", pane, "BOTTOM", -8, OPT_H - 6)
+  left:SetPoint("BOTTOMLEFT", 0, SCAN_H); left:SetPoint("TOPRIGHT", pane, "BOTTOM", -8, OPT_H - 6)
   local right = CreateFrame("Frame", nil, pane)
-  right:SetPoint("BOTTOMRIGHT", 0, 0); right:SetPoint("TOPLEFT", pane, "BOTTOM", 8, OPT_H - 6)
+  right:SetPoint("BOTTOMRIGHT", 0, SCAN_H); right:SetPoint("TOPLEFT", pane, "BOTTOM", 8, OPT_H - 6)
+  if ns.ItemScan and ns.ItemScan.WindowRow then pcall(ns.ItemScan.WindowRow, pane, SCAN_H) end -- 4.20.2: Scan server + its bar
 
   -- options: only write TorporSimDB.ui and fire OPTIONS
   local function opt(parent, key, label, y, onSet)
@@ -789,6 +791,7 @@ local function window()
   jb.tip = L["Ask John (/john <question>)"]
   local sb = T.Button(bar, L["Search"], 60, function() if ns.Palette then ns.Palette.Open() end end, false, 20); sb:SetPoint("RIGHT", jb, "LEFT", -4, 0) -- F069
   sb.tip = L["Search pages, settings and dungeons (Ctrl+K)"]
+  UI.headLeft = sb -- the leftmost header button: Market's AH strip sits left of it (4.20.2)
   local pos = ui().pos
   if type(pos) == "table" and type(pos[1]) == "string" then f:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4]) else f:SetPoint("CENTER") end
   f:RegisterForDrag("LeftButton")
@@ -1017,7 +1020,7 @@ local CMDS = {
     if not ns.Diagnostics then return print(L["Not loaded"]) end
     return ns.Diagnostics.ItemProbeCommand()
   end },
-  { "Settings", { "items" }, "/tsim items [pause|stop|status]", "scan server: read every item from the game server for the guild site (4.20.1)", loaded("ItemScan", function(m, r) return m.Command(r) end) },
+  { "Settings", { "items", "item" }, "/tsim items [deep|pause|stop|status]", "scan server: read every Forever item from the game server for the guild site (deep: every item id, hours)", loaded("ItemScan", function(m, r) return m.Command(r) end) },
   { "Settings", { "tabs" }, "/tsim tabs", "reset hidden/moved tabs", function() return UI.ResetTabs() end },
   { "Settings", { "minimap" }, "/tsim minimap", "show/hide the minimap button", function() toggleMinimap(); if UI.optMap then UI.optMap:SetChecked(ui().minimap) end end },
   { "Settings", { "probe" }, "/tsim probe [threat]", "check client APIs; threat: log 10 s of group threat reads for the owner (F199)", function(r)

@@ -2370,6 +2370,25 @@ end
 function M.SwitchAH() if ns.Swap then ns.Swap.Switch(M.AH_KEY) end; pcall(M.PaintAH) end
 
 local SWITCH_TIP = "Switch between the TorporSim Market and the game's auction house. Settings > Windows sets which opens first."
+local STRIP_W, STRIP_SEP = 384, "  ·  "
+-- 4.20.2 (bug E): the strip sits between the title's sync dot and the header buttons (Search ... X), never on them. A narrow
+-- window drops parts from the end (scan age, then Ready, then gold); the tooltip holds the full line.
+local function fitStrip(s, parts)
+    local U = ns.UI or {}
+    local sb, dot = U.headLeft, U.dot
+    s:ClearAllPoints()
+    if sb then s:SetPoint("RIGHT", sb, "LEFT", -8, 0) else s:SetPoint("TOPRIGHT", s:GetParent(), "TOPRIGHT", -300, -15) end
+    local l, r = dot and dot:GetRight(), sb and sb:GetLeft()
+    local fw = tonumber(s:GetParent():GetWidth()) or 0 -- rects not resolved yet: the title side takes ~500 px of the window
+    local w = math.max(90, math.min(STRIP_W, (l and r) and (r - 8 - (l + 16)) or (fw - 500))) -- l + 16: the small sync dot after it
+    s:SetWidth(w); s.text:SetWidth(w - 84)
+    s.full = table.concat(parts, STRIP_SEP)
+    for n = #parts, 1, -1 do
+        s.text:SetText(table.concat(parts, STRIP_SEP, 1, n))
+        local sw = s.text.GetUnboundedStringWidth or s.text.GetStringWidth -- the bounded one stops at the set width
+        if (sw(s.text) or 0) <= w - 84 then break end
+    end
+end
 -- the strip on our banner while we are the AH (house, gold, throttle, last scan, "Game AH") and "TorporSim Market" on theirs after a
 -- switch (Replace mode only); both made on first use, never parented into Blizzard's frame. taking: called from M.TakeAH
 function M.PaintAH(taking)
@@ -2379,12 +2398,23 @@ function M.PaintAH(taking)
     local on = (taking or M.Takeover()) and f and f:IsShown()
     if on and not M.ahStrip then
         local s = _G.CreateFrame("Frame", nil, f)
-        s:SetSize(384, 24); s:SetPoint("TOPRIGHT", f, "TOPRIGHT", -248, -15); s:SetFrameLevel((f:GetFrameLevel() or 1) + 20)
+        s:SetSize(STRIP_W, 24); s:SetFrameLevel((f:GetFrameLevel() or 1) + 20)
         local bg = Th.Fill(s, { 0, 0, 0, 0.72 }, "BACKGROUND"); bg:SetAllPoints() -- readable over the banner art
         s.game = Th.Button(s, L["Game AH"], 70, function() pcall(M.SwitchAH) end, false, 20); s.game:SetPoint("RIGHT", -2, 0)
         s.game.tip = L[SWITCH_TIP]
-        s.text = Th.Text(s, "", Th.C.text); s.text:SetPoint("RIGHT", s.game, "LEFT", -8, 0); s.text:SetWidth(300); s.text:SetJustifyH("RIGHT")
+        s.text = Th.Text(s, "", Th.C.text); s.text:SetPoint("RIGHT", s.game, "LEFT", -8, 0); s.text:SetJustifyH("RIGHT")
         s.text:SetWordWrap(false)
+        s:EnableMouse(true) -- the full line as a tooltip; dragging it still moves the window, like the rest of the banner
+        s:SetScript("OnEnter", function(self)
+            local tip = _G.GameTooltip
+            if not (tip and self.full) then return end
+            tip:SetOwner(self, "ANCHOR_BOTTOM"); tip:AddLine(self.full, 1, 1, 1, true); tip:Show()
+        end)
+        s:SetScript("OnLeave", function() if _G.GameTooltip then _G.GameTooltip:Hide() end end)
+        s:RegisterForDrag("LeftButton")
+        s:SetScript("OnDragStart", function() f:StartMoving() end)
+        s:SetScript("OnDragStop", function() local fn = f:GetScript("OnDragStop"); if fn then fn(f) end end)
+        f:HookScript("OnSizeChanged", function() if M.ahStrip and M.ahStrip:IsShown() then pcall(M.PaintAH) end end)
         M.ahStrip = s
     end
     if M.ahStrip then
@@ -2394,9 +2424,9 @@ function M.PaintAH(taking)
             local st = A and A.Latest and pc(A.Latest)
             local ready = type(C) == "table" and C.IsThrottledMessageSystemReady and pc(C.IsThrottledMessageSystemReady)
             local scan = st and st.at and string.format(L["scan %s"], M.Age(nowT() - st.at)) or L["no scan yet"]
-            M.ahStrip.text:SetText(string.format("%s  ·  %s  ·  %s  ·  %s", L[key == "Neutral" and "Blackwater AH" or key .. " AH"],
-                M.CoinShort(num(pc(_G.GetMoney)) or 0), ready and L["Ready"] or L["Waiting"], scan))
             M.ahStrip:Show()
+            fitStrip(M.ahStrip, { L[key == "Neutral" and "Blackwater AH" or key .. " AH"], M.CoinShort(num(pc(_G.GetMoney)) or 0),
+                ready and L["Ready"] or L["Waiting"], scan })
         else M.ahStrip:Hide() end
     end
     local r = swapReg()
