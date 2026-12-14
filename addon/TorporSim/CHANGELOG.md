@@ -1,5 +1,13 @@
 # TorporSim changelog
 
+## 4.22.1 (2026-12-14)
+No TorporSync update needed (still 0.5.0). Do download the addon again: a fix release, and the guild pack now carries the dungeon-floor file the 4.22 download was missing.
+
+- The 4.22 guild zip shipped without Floors.lua — the dungeon floors, boss pins and routes behind the map cockpit — because the builder could not find the map-art index and dropped the file without a word. The builder now warns instead (and takes --map-index), and the guild pack is rebuilt with the floors in.
+- A review pass over the addon: opening a character-sheet page or the game's click-cast window in combat now waits for PLAYER_REGEN_ENABLED instead of silently not opening; fight decoding keeps your own damage when no bit library is present; profile import has a pure-Lua fallback for the three bitwise ops CRC32 needs; the position solver scrubs secret values before comparing them; raid cards draw item icons through the compat layer (WoW Forever has no global icon API).
+- Idle frames cost nothing: the armory model only ticks while you drag it, and the strip's capture tick only lives while a capture is on screen.
+- The suite is green on both LuaJIT and Lua 5.1 (5169 tests).
+
 ## 4.22.0 (2026-12-14)
 No TorporSync update needed (still 0.5.0), and no addon re-download: 4.22 updates the site and the guild data, and both install themselves.
 

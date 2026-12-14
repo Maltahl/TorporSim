@@ -261,15 +261,21 @@ function AV.ModelControls(m)
     if not m then return end
     pcall(m.EnableMouse, m, true); pcall(m.EnableMouseWheel, m, true)
     m.rot, m.zoom = type(m.rot) == "number" and m.rot or 0, type(m.zoom) == "number" and m.zoom or 0
-    m:SetScript("OnMouseDown", function(self) self.dragX = (_G.GetCursorPosition and _G.GetCursorPosition()) or 0 end)
-    m:SetScript("OnMouseUp", function(self) self.dragX = nil end)
-    m:SetScript("OnUpdate", function(self)
+    -- 4.22.1 audit: the tick only lives while the mouse is held — an idle model frame costs no frames
+    local function drag(self)
         if not self.dragX then return end
         local x = (_G.GetCursorPosition and _G.GetCursorPosition()) or 0
         self.rot = self.rot + (x - self.dragX) / 80
         self.dragX = x
         if self.SetFacing then pcall(self.SetFacing, self, self.rot) end
+    end
+    m:SetScript("OnMouseDown", function(self)
+        self.dragX = (_G.GetCursorPosition and _G.GetCursorPosition()) or 0
+        m:SetScript("OnUpdate", drag)
     end)
+    m:SetScript("OnMouseUp", function(self) self.dragX = nil; m:SetScript("OnUpdate", nil) end)
+    -- 4.22.1 review: a drag cut short by Esc or a hidden frame never fires OnMouseUp; OnHide detaches too (Marks.lua pattern)
+    m:SetScript("OnHide", function(self) self.dragX = nil; m:SetScript("OnUpdate", nil) end)
     m:SetScript("OnMouseWheel", function(self, d)
         self.zoom = math.max(0, math.min(0.8, self.zoom + (d or 0) * 0.1))
         if self.SetPortraitZoom then pcall(self.SetPortraitZoom, self, self.zoom) end

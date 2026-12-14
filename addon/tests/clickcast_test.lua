@@ -179,6 +179,34 @@ function T.test_never_executes_click_bindings_and_opens_game_ui()
     eq(CC.OpenGameUI(), false, "no such UI: false, no error")
 end
 
+function T.test_combat_open_game_ui_waits_for_regen()
+    local _, CC = setup()
+    _G.ClickBindingFrame = W.CreateFrame("Frame", "ClickBindingFrame", _G.UIParent)
+    _G.ClickBindingFrame:Hide()
+    combat(true)
+    eq(CC.OpenGameUI(), false, "in combat: the window waits, no error")
+    eq(_G.ClickBindingFrame:IsShown(), false, "still closed")
+    combat(false)
+    eq(_G.ClickBindingFrame:IsShown(), true, "it opens when combat ends")
+end
+
+function T.test_open_game_ui_tool_reports_queued_in_combat()
+    -- 4.22.1 review: in combat OpenGameUI queues and returns false; the tool must say "queued" like
+    -- clickcast.set/remove, not error "not available" (the settings button already says it opens after combat)
+    local ns, CC = setup()
+    _G.ClickBindingFrame = W.CreateFrame("Frame", "ClickBindingFrame", _G.UIParent)
+    _G.ClickBindingFrame:Hide()
+    combat(true)
+    local r = ns.Tools.reg["clickcast.open_game_ui"].run()
+    eq(r, "queued", "the tool reports the queued open instead of erroring")
+    eq(CC.pendingOpen, true)
+    combat(false)
+    eq(_G.ClickBindingFrame:IsShown(), true, "the window opens when combat ends")
+    _G.ClickBindingFrame = nil
+    local ok = pcall(ns.Tools.reg["clickcast.open_game_ui"].run)
+    assert(not ok, "no such UI still errors")
+end
+
 function T.test_settings_rows_and_john_tools()
     local ns, CC = setup()
     local p = W.CreateFrame("Frame", nil, _G.UIParent); p:SetSize(600, 600); p:SetPoint("TOPLEFT")

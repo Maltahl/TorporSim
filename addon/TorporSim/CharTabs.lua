@@ -127,11 +127,15 @@ function CT.Apply()
     paint()
 end
 
--- UI.Open(key) for a hosted page: the character sheet opens on it
+-- UI.Open(key) for a hosted page: the character sheet opens on it. In combat with the sheet closed the open waits for
+-- PLAYER_REGEN_ENABLED (ShowUIPanel on a closed sheet is blocked there); false tells the caller it did not open now.
 function CT.Open(key)
     local CF = _G.CharacterFrame
     if not (CT.On() and CF and CT.LABEL[key]) then return false end
-    if not (CF.IsShown and CF:IsShown()) then pc(_G.ShowUIPanel or CF.Show, CF) end
+    if not (CF.IsShown and CF:IsShown()) then
+        if combat() then CT.pendingOpen = key; return false end
+        pc(_G.ShowUIPanel or CF.Show, CF)
+    end
     CT.Select(key)
     return true
 end
@@ -200,6 +204,8 @@ function CT.OnEvent(e)
     if e == "PLAYER_REGEN_ENABLED" then
         local k = CT.pendingTab
         if k then CT.pendingTab = nil; CT.Select(k) end
+        local o = CT.pendingOpen
+        if o then CT.pendingOpen = nil; CT.Open(o) end
     elseif e == "INSPECT_READY" then
         if pane and pane:IsShown() then pcall(CT.InspectRefresh) end
     else -- ADDON_LOADED / PLAYER_LOGIN: the frames exist now
@@ -242,7 +248,9 @@ if TL then
         args = { on = { type = "boolean", req = true } }, run = function(a) CT.Set(a.on); return true end })
     TL.Register("chartabs.open", { kind = "action", desc = "Open the character sheet on one of the three pages (or the TorporSim window when they are not on it)",
         args = { page = { type = "enum", values = { "chars", "level", "gear" }, req = true } }, run = function(a)
-            if not CT.Open(a.page) then if ns.UI then ns.UI.Open(a.page) end end
+            -- 4.22.1 review: CT.Open also returns false when it queued the open for PLAYER_REGEN_ENABLED — then the
+            -- main window must NOT queue too, or both fire and the wrong message prints
+            if not CT.Open(a.page) and CT.pendingOpen ~= a.page then if ns.UI then ns.UI.Open(a.page) end end
             return true
         end })
     TL.Register("inspect.summary", { kind = "read", desc = "Score, item level and enchant count of the player you have open in the Inspect window (no name)",

@@ -129,6 +129,20 @@ function T.test_combat_defers_pane_build_to_regen()
     assert(built.gear == 1 and CT.current == "gear")
 end
 
+function T.test_combat_open_of_a_closed_sheet_waits_for_regen()
+    local ns, CT = setup({ combat = true })
+    addTabs(ns)
+    CT.Apply()
+    local shown = 0
+    _G.ShowUIPanel = function(f) shown = shown + 1; f:Show() end
+    assert(not CT.Open("gear"), "in combat with the sheet closed: false, no error")
+    assert(shown == 0, "ShowUIPanel is not called in combat")
+    st.combat = false
+    CT.OnEvent("PLAYER_REGEN_ENABLED")
+    assert(shown == 1 and _G.CharacterFrame:IsShown(), "the sheet opens when combat ends")
+    assert(CT.current == "gear", "and lands on the requested page")
+end
+
 function T.test_inspect_card_reads_the_open_inspect_and_never_asks()
     local ns, CT = setup()
     for _, s in ipairs({ 1, 3, 5, 7 }) do st.gear[s] = "|cffa335ee|Hitem:" .. (1000 + s) .. ":0::::::::60:::::|h[I]|h|r" end
@@ -154,6 +168,26 @@ function T.test_john_tools_registered_and_safe()
     assert(r.on == true and #r.tabs == 3)
     R.reg["chartabs.set"].run({ on = false })
     assert(not CT.On())
+end
+
+function T.test_chartabs_open_tool_never_double_queues_in_combat()
+    -- 4.22.1 review: CT.Open queues to PLAYER_REGEN_ENABLED and returns false; the tool must not also queue the
+    -- main window, or "TorporSim opens after combat" prints while the character sheet is what actually opens
+    local ns, CT = setup({ combat = true })
+    addTabs(ns)
+    local opened = 0
+    ns.UI.Open = function() opened = opened + 1 end
+    assert(ns.Tools.reg["chartabs.open"].run({ page = "chars" }))
+    assert(CT.pendingOpen == "chars", tostring(CT.pendingOpen))
+    assert(opened == 0, "a queued open must not also queue the main window, got " .. opened)
+    -- out of combat with the pages back off the sheet: the tool still falls back to the main window
+    local ns2, CT2 = setup()
+    addTabs(ns2)
+    CT2.Set(false)
+    local opened2 = 0
+    ns2.UI.Open = function() opened2 = opened2 + 1 end
+    ns2.Tools.reg["chartabs.open"].run({ page = "chars" })
+    assert(opened2 == 1, "a page not on the sheet opens in the main window, got " .. opened2)
 end
 
 function T.test_settings_row_reports_height()

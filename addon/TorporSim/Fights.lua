@@ -86,7 +86,8 @@ function F.CLEU()
     local ts, sub, _, sg, _, sf, _, dg, dn, _, _, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11 = f()
     local kind = KIND[sub]
     if not kind then return end
-    if sg ~= pguid and not (sf and _G.bit.band(sf, MINE) ~= 0) then return end
+    -- no bit library: the affiliation mask cannot be decoded; keep own damage, skip the rest (4.22.1 audit)
+    if sg ~= pguid and not (sf and _G.bit and _G.bit.band(sf, MINE) ~= 0) then return end
     if kind == 5 then -- SPELL_EXTRA_ATTACKS
         if sg == pguid and type(a2) == "string" and a2:find("Windfury", 1, true) then cur.wf = cur.wf + 1 end
         return

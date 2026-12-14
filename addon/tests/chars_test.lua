@@ -178,7 +178,7 @@ function T.test_doll_model_controls_and_empty_slot_backgrounds()
     ns.ArmoryView.ModelControls(m)
     m.scripts.OnMouseDown(m); cx = 180; m.scripts.OnUpdate(m)
     eq(m.facing, 1, "80 px of drag = 1 radian")
-    m.scripts.OnMouseUp(m); cx = 400; m.scripts.OnUpdate(m); eq(m.facing, 1, "no turn after release")
+    m.scripts.OnMouseUp(m); cx = 400; eq(m.scripts.OnUpdate, nil, "the tick is detached on release (4.22.1 audit)"); eq(m.facing, 1, "no turn after release")
     m.scripts.OnMouseWheel(m, 1); m.scripts.OnMouseWheel(m, 1); assert(math.abs(m.z - 0.2) < 1e-9)
     for _ = 1, 20 do m.scripts.OnMouseWheel(m, 1) end; eq(m.z, 0.8, "zoom capped")
     local C = ns.Chars

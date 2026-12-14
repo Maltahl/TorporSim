@@ -242,4 +242,22 @@ function T.test_personal_sim_fixture()
     assert(#p.upWorn == 2 and p.upWorn[1] == 100 and p.meta.metric == "hps")
 end
 
+function T.test_decode_without_bit_library()
+    -- plan CRC32 needs bxor/band/rshift; a client with neither a global bit nor a requireable one
+    -- must still decode plans via a pure-Lua fallback. 4.22.1 audit finding.
+    local good = fixture()
+    local realRequire = _G.require or require
+    local realBit = _G.bit
+    local poked, ok, msg = pcall(function()
+        _G.bit = nil
+        _G.require = function() error("no bit library here") end
+        local ns = Mock.load("Json", "Import")
+        return ns.ImportPlan(good)
+    end)
+    _G.require = realRequire
+    _G.bit = realBit -- do not leak: Ed25519 and friends read _G.bit when they load
+    assert(poked, "import must not error without a bit library: " .. tostring(ok))
+    assert(ok, "the plan decodes through the pure-Lua bit fallback: " .. tostring(msg))
+end
+
 return T

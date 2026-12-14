@@ -107,8 +107,9 @@ local function buildGroup(f, Th)
             for k, ic in ipairs(c.keys) do
                 local it = ks[k]
                 if it then
-                    local okt, tex = pcall(function() return _G.GetItemIcon and _G.GetItemIcon(it) or nil end)
-                    ic:SetItem(okt and tex or nil); ic:Show()
+                    -- ns.Compat.ItemIcon: C_Item.GetItemIconByID first, the global only as fallback (WoW Forever has no global; 4.22.1 audit)
+                    local tex = ns.Compat and ns.Compat.ItemIcon and ns.Compat.ItemIcon(it)
+                    ic:SetItem(tex); ic:Show()
                 else ic:Hide() end
             end
             if rec.state and rec.state ~= "done" then c.lines[1]:SetText(c.lines[1]:GetText() .. "  |cff9aa0a8(" .. rec.state .. ")|r") end

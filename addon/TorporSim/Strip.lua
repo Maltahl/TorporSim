@@ -132,7 +132,6 @@ local function draw(m, px)
         frame:SetPoint("TOPLEFT", _G.UIParent, "TOPLEFT", 0, 0)
         white = frame:CreateTexture(nil, "BACKGROUND"); white:SetColorTexture(1, 1, 1, 1); white:SetAllPoints(frame)
         blackPool = {}
-        frame:SetScript("OnUpdate", function() S.OnUpdate() end)
     end
     local _, ph = physical()
     local okS, es = pcall(frame.GetEffectiveScale, frame)
@@ -158,7 +157,7 @@ end
 local function finish()
     token = token + 1
     cur = nil
-    if frame then pcall(frame.Hide, frame) end
+    if frame then pcall(frame.Hide, frame); pcall(frame.SetScript, frame, "OnUpdate", nil) end -- 4.22.1 audit: an idle strip costs no frames
     busy = false
     S.frames = nil
     if _G.C_Timer and _G.C_Timer.After then _G.C_Timer.After(0.5, S.Pump) else S.Pump() end
@@ -175,6 +174,7 @@ local function start(payload)
     -- Print Screen. Switching to PNG/quality 10, even once at login, hung the GPU on D3D12 (vkd3d, owner's gx.log "GPU Hung"
     -- 3 s after a question); the decoder reads JPG fine.
     if not draw(m, S.CellPx()) then busy = false; return false end
+    frame:SetScript("OnUpdate", function() S.OnUpdate() end) -- 4.22.1 audit: the tick lives only while a capture is on screen
     S.frames, cur = 0, payload
     token = token + 1
     local mine = token

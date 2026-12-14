@@ -390,4 +390,53 @@ function T.test_token_rewards_priced_sorted_and_learned_at_the_vendor()
     _G.TorporSimDB = nil
 end
 
+
+function T.test_model_controls_attach_the_tick_only_while_dragging()
+    local ns = setup({ sets = SETS })
+    assert(loadfile(Mock.addon_dir .. "/ArmoryView.lua"))("TorporSim", ns)
+    local AV = ns.ArmoryView
+    local scripts, facing, cursorX = {}, 0, 100
+    local m = {
+        EnableMouse = function() end, EnableMouseWheel = function() end,
+        SetScript = function(_, n, fn) scripts[n] = fn end,
+        SetFacing = function(_, r) facing = r end,
+        SetPortraitZoom = function(_, z) z = z end,
+    }
+    _G.GetCursorPosition = function() return cursorX end
+    AV.ModelControls(m)
+    eq(scripts["OnUpdate"], nil, "4.22.1 audit: an idle model frame does not tick every frame")
+    scripts["OnMouseDown"](m)
+    eq(type(scripts["OnUpdate"]), "function", "the drag attaches the tick")
+    cursorX = 180
+    scripts["OnUpdate"](m)
+    eq(facing, 1, "dragging rotates the model by (x - dragX) / 80")
+    scripts["OnMouseUp"](m)
+    eq(scripts["OnUpdate"], nil, "the release detaches the tick again")
+    _G.GetCursorPosition = nil
+end
+
+function T.test_model_controls_hide_detaches_a_drag_in_progress()
+    -- 4.22.1 review: a drag interrupted by the frame being hidden (Esc, or Chars.lua hiding the model) never fires
+    -- OnMouseUp; OnHide must detach the tick too (the Marks.lua pattern), or the attachment outlives the drag
+    local ns = setup({ sets = SETS })
+    assert(loadfile(Mock.addon_dir .. "/ArmoryView.lua"))("TorporSim", ns)
+    local AV = ns.ArmoryView
+    local scripts = {}
+    local m = {
+        EnableMouse = function() end, EnableMouseWheel = function() end,
+        SetScript = function(_, n, fn) scripts[n] = fn end,
+        SetFacing = function() end,
+        SetPortraitZoom = function() end,
+    }
+    _G.GetCursorPosition = function() return 100 end
+    AV.ModelControls(m)
+    scripts["OnMouseDown"](m)
+    eq(type(scripts["OnUpdate"]), "function", "the drag attaches the tick")
+    assert(type(scripts["OnHide"]) == "function", "hiding the frame must detach the tick")
+    scripts["OnHide"](m)
+    eq(scripts["OnUpdate"], nil, "hide detaches the tick")
+    eq(m.dragX, nil, "the stale drag position is dropped")
+    _G.GetCursorPosition = nil
+end
+
 return T

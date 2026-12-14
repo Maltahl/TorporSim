@@ -12,6 +12,33 @@ local CAPS = { slots = 30, top = 15, drops = 400, runs = 50, pawn = 2000, names 
 
 local bit = _G.bit
 if not bit then local ok, b = pcall(require, "bit"); if ok then bit = b end end
+if not bit then
+    -- pure-Lua fallback (4.22.1 audit): only the three ops CRC32 needs, 32 rounds of doubles each,
+    -- exact below 2^32. Slow but correct, so plans still decode on clients without a bit library.
+    local function bxor(a, b)
+        local r, m = 0, 1
+        for _ = 1, 32 do
+            local x, y = a % 2, b % 2
+            if x ~= y then r = r + m end
+            a, b, m = (a - x) * 0.5, (b - y) * 0.5, m * 2
+        end
+        return r
+    end
+    local function band(a, b)
+        local r, m = 0, 1
+        for _ = 1, 32 do
+            local x, y = a % 2, b % 2
+            if x == 1 and y == 1 then r = r + m end
+            a, b, m = (a - x) * 0.5, (b - y) * 0.5, m * 2
+        end
+        return r
+    end
+    local function rshift(a, n)
+        for _ = 1, n do a = (a - a % 2) * 0.5 end
+        return a
+    end
+    bit = { bxor = bxor, band = band, rshift = rshift }
+end
 
 -- CRC32 (poly 0xEDB88320), bitwise, no table.
 local function crc32(s)

@@ -144,20 +144,25 @@ function CC.Remove(button, mod)
     return CC.Apply()
 end
 
--- Blizzard's frames: the game's own Click Casting window (we only show it; never ExecuteBinding)
+-- Blizzard's frames: the game's own Click Casting window (we only show it; never ExecuteBinding). In combat the show is
+-- blocked, so the open waits for PLAYER_REGEN_ENABLED and returns false now.
 function CC.OpenGameUI()
     local AO = _G.C_AddOns
     local load = AO and AO.LoadAddOn or _G.LoadAddOn
     if not _G.ClickBindingFrame then call(load, "Blizzard_ClickBindingUI") end
     local f = _G.ClickBindingFrame
     if not f then return false end
+    if combat() then CC.pendingOpen = true; return false end
     if type(_G.ShowUIPanel) == "function" and pcall(_G.ShowUIPanel, f) then return true end
     return pcall(f.Show, f) and true or false
 end
 
 function CC.OnEvent(e)
     if e == "PLAYER_LOGIN" or e == "PLAYER_ENTERING_WORLD" then CC.Apply()
-    elseif e == "PLAYER_REGEN_ENABLED" and CC.pending then CC.Apply() end
+    elseif e == "PLAYER_REGEN_ENABLED" then
+        if CC.pendingOpen then CC.pendingOpen = nil; CC.OpenGameUI() end
+        if CC.pending then CC.Apply() end
+    end
 end
 if _G.CreateFrame then
     pcall(function()
@@ -231,7 +236,7 @@ function CC.SettingsRows(parent, y)
         dy = dy - 28
         CC.status = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall"); CC.status:SetPoint("TOPLEFT", 32, dy); dy = dy - 20
         local openBtn = Tm.Button(parent, "Open the game's Click Casting", 200, function()
-            if not CC.OpenGameUI() then say("The game's Click Casting window is not available here.") end
+            if not CC.OpenGameUI() then say("The game's Click Casting window is not available here; in combat it opens when combat ends.") end
         end)
         openBtn:SetPoint("TOPLEFT", 32, dy)
         openBtn.tip = "For Blizzard's own frames. Opens the game's window; nothing is bound from here."
@@ -266,8 +271,11 @@ if Tools and Tools.Register then
         args = { button = { type = "number", req = true, min = 1, max = 5 }, mod = { type = "enum", req = true, values = CC.MODS } },
         returns = "applied | queued",
         run = function(a) local r, why = CC.Remove(a.button, a.mod); if not r then error(why or "no such binding", 0) end; return r end })
-    Tools.Register("clickcast.open_game_ui", { kind = "action", desc = "Open the game's own Click Casting window (for Blizzard's frames)",
-        run = function() if not CC.OpenGameUI() then error("the game's Click Casting window is not available", 0) end; return true end })
+    -- 4.22.1 review: in combat OpenGameUI queues and returns false — report "queued" like clickcast.set/remove
+    -- instead of erroring "not available" (the settings button says the window opens when combat ends)
+    Tools.Register("clickcast.open_game_ui", { kind = "action", desc = "Open the game's own Click Casting window (for Blizzard's frames; after combat when in combat)",
+        returns = "true | queued",
+        run = function() if not CC.OpenGameUI() then if CC.pendingOpen then return "queued" end; error("the game's Click Casting window is not available", 0) end; return true end })
 end
 
 return CC

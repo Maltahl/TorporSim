@@ -754,10 +754,20 @@ function P.DungeonStep(api, t)
     local ui = dpsUI(s)
     if api and api.mapPos and ui then
         local x, y = api.mapPos(ui)
-        if type(x) == "number" and type(y) == "number" and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
-            s.x, s.y, s.tier, s.exact = x, y, 1, true
-            s.last = t or s.last
-            return s
+        -- Midnight-style secret values can be number-typed and raise on compare: scrub with
+        -- issecretvalue before any compare, and validate inside a pcall (4.22.1 audit, same as OnDead)
+        local sv = _G.issecretvalue
+        if not (type(sv) == "function" and (sv(x) or sv(y))) then
+            local okv, nx, ny = pcall(function()
+                if type(x) ~= "number" or type(y) ~= "number" then return nil end
+                if x < 0 or x > 1 or y < 0 or y > 1 then return nil end
+                return x, y
+            end)
+            if okv and nx then
+                s.x, s.y, s.tier, s.exact = nx, ny, 1, true
+                s.last = t or s.last
+                return s
+            end
         end
     end
     s.tier, s.exact = math.max(s.tier or 0, 2), false -- the client hides the pos again: we are dead-reckoning now

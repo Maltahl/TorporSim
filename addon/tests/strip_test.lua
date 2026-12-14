@@ -177,4 +177,25 @@ T.test_filter_swallows_only_one_message_and_a_matrix_error_leaves_cvars_alone = 
     assert(not S.Busy(), "not stuck busy"); eq(cvars.screenshotQuality, "3"); eq(cvars.screenshotFormat, "jpg")
 end)
 
+
+T.test_ontick_is_only_attached_while_a_capture_is_on_screen = wrap(function()
+    local ns = setup()
+    local S = ns.Strip
+    S.Send(fixedPayload)
+    assert(S.Busy())
+    local f = frames[#frames]
+    eq(type(f.scripts["OnUpdate"]), "function", "the tick is attached while the strip is on screen")
+    S.OnUpdate(); S.OnUpdate() -- the capture happens on the second shown frame
+    eq(shots, 1)
+    S.OnEvent("SCREENSHOT_SUCCEEDED")
+    assert(not S.Busy())
+    eq(f.scripts["OnUpdate"], nil, "4.22.1 audit: the tick is detached when the capture finishes — an idle strip costs no frames")
+    for _, t in ipairs(timers) do if t.d == 0.5 then t.fn() end end -- the queued pump starts the next capture
+    S.Send(fixedPayload)
+    eq(type(f.scripts["OnUpdate"]), "function", "re-attached for the next capture")
+    S.OnUpdate(); S.OnUpdate()
+    S.OnEvent("SCREENSHOT_SUCCEEDED")
+    eq(f.scripts["OnUpdate"], nil)
+end)
+
 return T

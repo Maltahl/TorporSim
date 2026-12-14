@@ -93,4 +93,24 @@ function T.test_zero_drift_reanchors_on_known_npcs_and_named_rooms()
     eq(P.DungeonReanchor("Baron Silverlaine", nil), nil)
 end
 
+function T.test_secret_map_pos_is_scrubbed_not_compared()
+    -- Midnight-style secret values can be number-typed and raise on comparison: the map pos must be
+    -- scrubbed with issecretvalue before any compare or range check, or DungeonStep errors in combat.
+    -- 4.22.1 audit finding.
+    local _, P = setup()
+    P.DungeonOpen("Shadowfang Keep", FLOORS)
+    local seen = 0
+    local real = _G.issecretvalue
+    _G.issecretvalue = function(v) seen = seen + 1; return rawequal(v, F.Mock.SECRET) end
+    local ok, s = pcall(P.DungeonStep, { mapPos = function() return F.Mock.SECRET, 0.6 end }, 10)
+    assert(ok, "a secret map pos must not error: " .. tostring(s))
+    local stier, sexact = s.tier, s.exact -- capture now: the state table is shared and the next step mutates it
+    local plain = pcall(P.DungeonStep, { mapPos = function() return 0.42, 0.61 end }, 10.5)
+    _G.issecretvalue = real
+    assert(seen > 0, "the map pos is scrubbed with issecretvalue before comparison (checked " .. seen .. " times)")
+    assert(plain and stier == 2 and sexact == false, "the secret pos falls through to dead reckoning")
+    local st = P.DungeonState()
+    assert(st.tier == 1 and st.exact == true and st.x == 0.42 and st.y == 0.61, "a plain pos still wins")
+end
+
 return F.wrap(T)

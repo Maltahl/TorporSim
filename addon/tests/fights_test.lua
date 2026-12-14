@@ -184,4 +184,21 @@ function T.test_ten_thousand_events_are_cheap()
     assert(F.Last().dmg >= 50000)
 end
 
+function T.test_cleu_without_bit_library_does_not_error()
+    -- the affiliation mask check needs the bit library; a client without one (and lua5.1 before any shim)
+    -- must not crash the combat-log parser: 4.22.1 audit finding.
+    local _, F = setup()
+    fight(F, function()
+        swing(F, 100, 100, false, false) -- my own swing: counted either way
+        local real = _G.bit
+        _G.bit = nil
+        local ok, err = pcall(swing, F, 101, 50, false, false, "Player-1-OTHER", FLAGS_MINE)
+        _G.bit = real
+        assert(ok, "CLEU without a bit library must not error: " .. tostring(err))
+    end)
+    local f = F.Last()
+    assert(f and f.dmg == 100,
+        "the affiliation check is skipped without the bit library, own damage kept: " .. tostring(f and f.dmg))
+end
+
 return T
