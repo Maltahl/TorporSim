@@ -9,3 +9,5 @@
 
 Data.lua
 ScanIds.lua
+MapOverlays.lua
+Consumables.lua

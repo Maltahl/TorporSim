@@ -199,6 +199,26 @@ function E.PlannedDelta()
     return out
 end
 
+-- the planned-enchants stack (4.21 P5.10): one row per decided slot, saying whether the plan differs from what is worn.
+-- "None on purpose" (false) is a decision, not a stack entry. While nothing is planned the view says pending.
+function E.StackRows()
+    local slots = {}
+    for inv, id in pairs(plans()) do if type(id) == "number" then slots[#slots + 1] = inv end end
+    table.sort(slots)
+    local out = {}
+    for _, inv in ipairs(slots) do
+        local id = plans()[inv]
+        local e = data()[id]
+        local worn = E.WornId(inv)
+        out[#out + 1] = { inv = inv, slot = locOf(inv), wornId = worn, plannedId = id,
+            plannedName = e and e.n, status = worn == id and "worn" or "planned" }
+    end
+    if #out == 0 then
+        out[1] = { k = "step", name = "Enchant stack - pending: data not parsed yet", sub = "", val = "" }
+    end
+    return out
+end
+
 ---------------------------------------------------------------- text
 -- "+9 Agi": the stat that counts most for these weights
 function E.Short(e, env)

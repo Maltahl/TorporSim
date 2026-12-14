@@ -156,7 +156,7 @@ local function setMode(m)
   mode = m
   if not UI.hint then return end
   if m == "import" then
-    UI.hint:SetText(L["Paste the plan string (TSIM-PLAN1) from wowsim.torpor.dk (Ctrl-V)"]); UI.importBtn:Show()
+    UI.hint:SetText(L["Paste a TorporSim string (TS1:, TSIM-PLAN1, TSIM-ORDER1) from the site (Ctrl-V)"]); UI.importBtn:Show()
     if UI.title then UI.title:SetText(L["TorporSim: Import plan from wowsim.torpor.dk"]) end
   elseif m == "order" then
     UI.hint:SetText(L["Paste order strings (TSIM-ORDER1) from aggro.torpor.dk > Orders (Ctrl-V)"]); UI.importBtn:Show()
@@ -884,6 +884,22 @@ function UI.ShowImport(kind)
   f:Show(); select("io", true); setMode(kind == "order" and "order" or "import"); setStatus("", 1, 1, 1)
   UI.edit:SetText(""); UI.edit:SetFocus()
 end
+
+-- 4.21 P5: "Copy TS1: to Addon" zero-reload paste. Ctrl+K (Bindings.xml TORPORSIM_PASTE) opens this
+-- same paste box focused, so a TS1: (or TSIM-*) string copied from aggro.torpor.dk goes in with Ctrl+V
+-- and applies without /reload. Nothing new: the Import button below already runs the same import.
+function UI.QuickPaste() UI.ShowImport() end
+
+-- The client ships no default key for a new binding: give TORPORSIM_PASTE Ctrl+K only while nobody
+-- has bound it themselves (the player's own SavedVariables binding wins from then on).
+function UI.SetPasteKeyDefault()
+  local gk, sb = _G.GetBindingKey, _G.SetBinding
+  if type(gk) ~= "function" or type(sb) ~= "function" then return end
+  pcall(function()
+    if not gk("TORPORSIM_PASTE") then sb("TORPORSIM_PASTE", "CTRL-K") end
+  end)
+end
+UI.SetPasteKeyDefault()
 
 local APIS = {"UnitPower", "UnitPowerMax", "GetTalentInfo", "GetInventoryItemLink", "GetItemInfo",
   "GetSpellBonusDamage", "GetCombatRating", "GetCritChance", "GetSpellCritChance", "C_Item", "FuryveinJackpotDB",

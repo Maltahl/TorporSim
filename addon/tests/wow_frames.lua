@@ -65,7 +65,11 @@ end
 -- call a script like the client: errors go to the error handler, never up into the caller
 local function safe(fn, ...)
     if type(fn) ~= "function" then return end
-    local ok, err = xpcall(fn, function(e) return debug.traceback(tostring(e), 2) end, ...)
+    -- PUC lua5.1's xpcall drops extra args (LuaJIT passes them); forward through a closure instead
+    local n = select("#", ...)
+    local args = { ... }
+    local function run() return fn(unpack(args, 1, n)) end
+    local ok, err = xpcall(run, function(e) return debug.traceback(tostring(e), 2) end)
     if not ok then local h = _G.geterrorhandler and _G.geterrorhandler(); if h then pcall(h, err) else report(err) end end
 end
 W.safe = safe

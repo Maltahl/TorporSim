@@ -1367,3 +1367,88 @@ if _G.CreateFrame then
     ev:SetScript("OnEvent", GW("Tracker", function(_, e, a1, a2, a3, a4, a5) TR.OnEvent(e, NS(a1), NS(a2), NS(a3), NS(a4), NS(a5)) end))
 end
 if ns.On then for _, e in ipairs({ "PLAN", "OWNED", "GEAR" }) do ns.On(e, TR.Refresh) end end
+
+---------------------------------------------------------------- 4.21 P3B.3: the in-dungeon run cockpit data (pure)
+-- The banner, the route-ordered boss portrait row, the 4-column telemetry strip and the two snap-docked drawers are
+-- plain data so the suite can pin them; Tracker's window frames draw these rows and nothing else.
+function TR.Banner(instName, killed, total)
+    return { title = tostring(instName or ""), count = string.format("%d/%d", tonumber(killed) or 0, tonumber(total) or 0) }
+end
+function TR.LockoutPill(used, max)
+    return string.format("%d/%d", tonumber(used) or 0, tonumber(max) or 5)
+end
+-- bosses in the data's order -> 32x32 portrait row specs: done/next/open, BiS star, rare border
+function TR.BossRow(bosses, marks)
+    if type(bosses) ~= "table" then return nil end
+    local bis = (type(marks) == "table" and marks.bis) or {}
+    local out, nextSet = {}, false
+    for i, b in ipairs(bosses) do
+        local state = "open"
+        if b.killed then state = "done" elseif not nextSet then state = "next"; nextSet = true end
+        out[i] = { npc = b.npc, name = b.name, killed = b.killed and true or false, state = state, bis = bis[b.name] and true or false }
+    end
+    return out
+end
+-- 4 columns: time+pace, mobs+XP/hr, gold+Gold/hr, status. Rates are per hour over the run clock, floored at a minute.
+function TR.Telemetry(r, st)
+    st = type(st) == "table" and st or {}
+    local el = 60
+    if type(r) == "table" then el = math.max(60, (r.finished or now()) - (r.start or r.t0 or now())) end
+    local function rate(v) return (tonumber(v) or 0) / el * 3600 end
+    local lock = type(st.lockout) == "table" and st.lockout
+    return {
+        time = { elapsed = el },
+        mobs = { trash = st.mobs or 0, learned = st.learned or 0, xp = st.xp or 0, xphr = rate(st.xp) },
+        gold = { copper = st.gold or 0, goldhr = rate(st.gold) },
+        status = {
+            deaths = st.deaths or 0, mana = st.mana, threat = st.threat,
+            lockouts = TR.LockoutPill(lock and lock[1], lock and lock[2]),
+        },
+    }
+end
+-- Quests drawer rows: green done, live progress, "! name — Not in your quest log" for the missing ones
+function TR.QuestDrawer(rows)
+    local out = {}
+    for i, q in ipairs(rows or {}) do
+        if q.state == "done" then
+            out[i] = { text = string.char(226, 156, 147) .. " " .. tostring(q.name), done = true }
+        elseif q.state == "missing" then
+            out[i] = { text = "! " .. tostring(q.name) .. " " .. string.char(226, 128, 148) .. " Not in your quest log", missing = true }
+        else
+            local pr = ""
+            if type(q.progress) == "table" then pr = " " .. tostring(q.progress[1]) .. "/" .. tostring(q.progress[2]) end
+            out[i] = { text = tostring(q.name) .. pr }
+        end
+    end
+    return out
+end
+local function rollPill(v, value)
+    if v == "need" then
+        local s = string.format("%.1f", (tonumber(value) or 0) / 10000)
+        return "Need +" .. (s:gsub("%.0$", "")) .. "%"
+    end
+    if v == "bis" then return "BiS #1" end
+    if v == "greed" then return "Greed" end
+    if v == "de" then return "DE" end
+    return tostring(v or "")
+end
+-- Loot rolls drawer rows: John's verdict pill per entry (R.Decide when the rolls module is loaded)
+function TR.RollDrawer(entries)
+    local R = ns.Rolls
+    local out = {}
+    for i, e in ipairs(entries or {}) do
+        local v, value = e.v, e.value
+        if type(R) == "table" and type(R.Decide) == "function" then
+            local d = R.Decide({ v = v, value = value, link = e.link })
+            if type(d) == "table" then v, value = d.verdict, d.value end
+        end
+        out[i] = { item = e.item, link = e.link, verdict = v, pill = rollPill(v, value), winner = e.winner, rollNo = e.rollNo }
+    end
+    return out
+end
+-- [Compact Text | Full Cockpit] toggle, per character DB so it survives a reload
+function TR.Compact()
+    local p = pdb()
+    return (type(p) == "table" and p.cockpitCompact) and true or false
+end
+function TR.SetCompact(on) pdb().cockpitCompact = on and true or false end

@@ -282,12 +282,48 @@ function P.Export()
     p.stats = statistics()
     local cal = ns.Calendar
     if type(cal) == "table" and cal.Get then local ok, l = pcall(cal.Get); if ok then p.calendar = l end end
+    -- world buff drop log for the site calendar (4.21 P1.5); the log is newest first, take the newest 20
+    local wb = ns.WorldBuffs
+    if type(wb) == "table" and type(wb.Log) == "function" then
+        local ok, l = pcall(wb.Log)
+        if ok and type(l) == "table" and #l > 0 then
+            local out = {}
+            for i = 1, math.min(20, #l) do
+                local e = l[i]
+                if type(e) == "table" and tonumber(e.at) then
+                    out[#out + 1] = { key = tostring(e.key or ""), label = tostring(e.label or ""), at = math.floor(tonumber(e.at)), who = tostring(e.who or "") }
+                end
+            end
+            if #out > 0 then p.wbuff = out end
+        end
+    end
     local ss = ns.Session
     if type(ss) == "table" then
         local ok, l = pcall(ss.LastSession); if ok then p.lastSession = l end
         local ok2, h = pcall(ss.History); if ok2 then p.sessions = h end
     end
     if ns.Fights then local ok, f = pcall(ns.Fights.Export); if ok then p.fights = f end end
+    -- 4.21 P5 #/me parity: this character's profession cooldowns, its <72h alt mail and the BiS run-next card.
+    -- A missing module loses only its own field.
+    local CH = ns.Chars
+    if type(CH) == "table" and type(CH.Rows) == "function" and type(CH.Key) == "function" then
+        local k, nowT = CH.Key(), num(call("time")) or 0
+        for _, r in ipairs(CH.Rows()) do
+            if r.key == k then
+                local e = r.e
+                if type(CH.CdLines) == "function" then
+                    local ok, cd = pcall(CH.CdLines, e, nowT)
+                    if ok and type(cd) == "table" and #cd > 0 then p.cooldowns = tail(cd, 20) end
+                end
+                if type(CH.MailExpiring) == "function" then
+                    local ok, n, soon = pcall(CH.MailExpiring, e, nowT)
+                    if ok and n and n > 0 then p.mailExpiry = { n = n, soon = soon } end
+                end
+                break
+            end
+        end
+    end
+    if ns.BiS and type(ns.BiS.Next) == "function" then local ok, b = pcall(ns.BiS.Next); if ok and type(b) == "table" then p.bisRunNext = b end end
     if next(p) == nil then return nil end
     return p
 end

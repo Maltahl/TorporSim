@@ -38,6 +38,41 @@ function T.test_parity_fixture_reads_per_item_and_house()
     assert(P.BlizzardText(13446, "Alliance"):find("Blizzard", 1, true), "the source is named")
 end
 
+function T.test_thinned_history_streams_per_item_and_house()
+    -- owner 4.21 P2B.2c: the master's bnet.hist — the launch-to-today thinned daily series + the last 14 days of points with qty
+    local ns = setup(true)
+    local P = ns.PriceHistory
+    local h = P.Hist(13446, "Alliance")
+    -- fixture: days "2p,2q,2r,4;" (day 97, min 98, med 99, qty 4) and points "3k,2s,3c,2;" (at 128, min 100, med 120, qty 2)
+    eq(#h, 2, "the daily series and the 14-day points, oldest first by their at")
+    eq(h[1].at, 128); eq(h[1].min, 100); eq(h[1].median, 120); eq(h[1].qty, 2); eq(h[1].source, "Blizzard")
+    eq(h[2].day, 97); eq(h[2].at, 97 * 86400 + 43200); eq(h[2].min, 98); eq(h[2].avg, 99); eq(h[2].max, 99); eq(h[2].close, 99)
+    eq(h[2].qty, 4); eq(h[2].daily, true); eq(h[2].source, "Blizzard")
+    local n = P.Hist(13446, "Neutral")
+    eq(#n, 1, "the Blackwater house streams too"); eq(n[1].day, 120); eq(n[1].qty, 128)
+    eq(#P.Hist(13446, "Horde"), 0, "no Horde house")
+    eq(#P.Hist(1, "Alliance"), 0, "no such item")
+    _G.TorporSimPriceMaster.bnet.hist.Alliance.days[5] = "evil\"..os.exit()"
+    _G.TorporSimPriceMaster.bnet.hist.Alliance.points["x\"]]"] = "1,1,1,1;"
+    eq(#P.Hist(5, "Alliance"), 0, "a broken row never breaks the rest")
+    -- the range merge: the Blizzard history sits under our own points and beside the guild's, sorted by time
+    local r = P.Range(13446, "Alliance")
+    eq(#r, 3, "the guild day 556 plus the two Blizzard points")
+    eq(r[1].at, 128, "oldest first"); eq(r[1].source, "Blizzard")
+    eq(r[2].day, 97); eq(r[2].source, "Blizzard")
+    eq(r[3].day, 556); eq(r[3].source, "guild")
+    -- another realm type: the history is the guild's, nothing streams
+    ns = setup(true, "Normal")
+    ns.RealmType = function() return "pve" end
+    P = ns.PriceHistory
+    eq(#P.Hist(13446, "Alliance"), 0)
+    eq(#P.Range(13446, "Alliance"), 0)
+    ns = setup(false)
+    P = ns.PriceHistory
+    eq(#P.Hist(13446, "Alliance"), 0, "no feed: an empty history")
+    eq(#P.Range(13446, "Alliance"), 0)
+end
+
 function T.test_other_realm_type_or_no_feed_is_a_clean_empty_state()
     local ns = setup(true, "Normal")
     ns.RealmType = function() return "pve" end

@@ -16,10 +16,11 @@ local L = ns.L
 local MP = {}
 ns.Map = MP
 
-MP.VW, MP.VH, MP.ZOOM_MAX = 1002, 668, 4
+MP.VW, MP.VH, MP.ZOOM_MAX = 1002, 668, 8 -- stepless wheel zoom, whole-Azeroth to street level (P3A.2)
 local function pc(f, ...) if type(f) ~= "function" then return false end return pcall(f, ...) end
 local function combat() local f = _G.InCombatLockdown; return type(f) == "function" and f() and true or false end
 local function now() local f = _G.GetTime; return type(f) == "function" and f() or 0 end
+local layoutOverlays -- forward-declared: this file is otherwise fully MP-namespaced (review r1 nit 6)
 local function info(id) local C = _G.C_Map; if not (id and C and C.GetMapInfo) then return nil end local ok, i = pcall(C.GetMapInfo, id); return ok and type(i) == "table" and i or nil end
 local function db()
     if type(_G.TorporSimDB) ~= "table" then _G.TorporSimDB = {} end
@@ -53,7 +54,9 @@ function MP.ZoomAt(z, ox, oy, cx, cy, z2, W, H)
 end
 
 ---------------------------------------------------------------- state + drawing
-local win, canvas, view, title, hover1, hover2, arrow
+local win, canvas, view, title, hover1, hover2, arrow, ring
+local pulseUntil = -1 -- locator ring pulses for a few seconds after opening the map or clicking Me (P3A.1)
+local ME_ARROW = "Interface\\AddOns\\TorporSim\\Media\\map_me.tga"
 local panel, prow, phead, pfoot
 local PANEL_W, PANEL_ROWS = 236, 12
 local pstate = { zone = nil, count = 0, more = 0 }
@@ -181,6 +184,7 @@ local function layout()
         t:SetSize(d.w * cw, d.h * ch)
         t:ClearAllPoints(); t:SetPoint("TOPLEFT", canvas, "TOPLEFT", d.x * cw, -d.y * ch)
     end
+    layoutOverlays() -- P3A.2: the undiscovered-subzone outlines follow zoom and pan with the canvas
 end
 -- our layers on our canvas (each draws on ns.MapHost())
 function MP.Refresh()
@@ -189,24 +193,233 @@ function MP.Refresh()
     if ns.Marks then pc(ns.Marks.RefreshWorld) end
     if ns.Way and ns.Way.RouteDraw then pc(ns.Way.RouteDraw) end
     if ns.Positions then pc(ns.Positions.Refresh) end -- guildmate dots (wave-6 merge fix: they drew only on Blizzard's hidden map)
+    pc(MP.RefreshOverlays) -- P3A.2: undiscovered-subzone cartography (SetMap and SetZoom both refresh)
+end
+-- P3A.1: where is the player, as fractions of the map on screen? Direct when the game reports it; otherwise the player's own map is
+-- projected onto the view through world coordinates; inside an instance on the overworld the arrow pins the instance's overworld
+-- entrance (the centre of the instance's rect on its parent map) with a "You (inside <Instance>)" tooltip. The arrow never vanishes.
+local function xyOn(C, m)
+    if not (m and C.GetPlayerMapPosition) then return end
+    local ok, p = pc(C.GetPlayerMapPosition, m, "player")
+    if not (ok and type(p) == "table") then return end
+    local x, y
+    if p.GetXY then x, y = p:GetXY() else x, y = p.x, p.y end
+    x, y = tonumber(x), tonumber(y)
+    if x and y and x > 0 and y > 0 and x < 1 and y < 1 then return x, y end
+end
+local function project(C, fromMap, x, y, toMap)
+    if fromMap == toMap then return x, y end
+    if not (C.GetWorldPosFromMapPos and C.GetMapPosFromWorldPos) then return end
+    local pos = _G.CreateVector2D and _G.CreateVector2D(x, y) or { x = x, y = y }
+    local okw, a, b = pc(C.GetWorldPosFromMapPos, fromMap, pos)
+    local w = type(a) == "table" and a or (type(b) == "table" and b or nil)
+    if not w then return end
+    local okm, c, d = pc(C.GetMapPosFromWorldPos, w, toMap)
+    local t = type(c) == "table" and c or (type(d) == "table" and d or nil)
+    if not t then return end
+    local tx, ty = tonumber(t.x), tonumber(t.y)
+    if tx and ty and tx >= 0 and tx <= 1 and ty >= 0 and ty <= 1 then return tx, ty end
+end
+local function arrowXY()
+    local C = _G.C_Map
+    if not (C and C.GetBestMapForUnit) then return end
+    local x, y = xyOn(C, cur)
+    if x then return x, y, "direct", nil end
+    local okB, best = pc(C.GetBestMapForUnit, "player")
+    if not (okB and best and best ~= cur and C.GetMapInfo) then return end
+    local bi = info(best)
+    if bi and (bi.mapType or 0) >= 4 and bi.parentMapID and bi.parentMapID > 0 and C.GetMapRectOnMap then
+        local okr, x0, x1, y0, y1 = pc(C.GetMapRectOnMap, best, bi.parentMapID)
+        if okr and tonumber(x0) and tonumber(x1) then
+            local px, py = project(C, bi.parentMapID, (x0 + x1) / 2, (y0 + y1) / 2, cur)
+            if px then return px, py, "entrance", L["You (inside %s)"]:format(bi.name or "?") end
+        end
+        return
+    end
+    local bx, by = xyOn(C, best)
+    if not bx then return end
+    local px, py = project(C, best, bx, by, cur)
+    if px then return px, py, "projected", nil end
 end
 local function placeArrow()
-    local C = _G.C_Map
-    if not (arrow and C and C.GetPlayerMapPosition) then return end
-    local ok, p = pc(C.GetPlayerMapPosition, cur, "player")
-    local x, y
-    if ok and type(p) == "table" then if p.GetXY then x, y = p:GetXY() else x, y = p.x, p.y end end
-    if not (tonumber(x) and tonumber(y) and x > 0 and y > 0 and x < 1 and y < 1) then arrow:Hide(); return end
+    if not arrow then return end
+    local x, y, mode, tip = arrowXY()
+    if not (x and y) then arrow:Hide(); return end
+    arrow._mode, arrow._tip = mode, tip
     arrow:ClearAllPoints(); arrow:SetPoint("CENTER", canvas, "TOPLEFT", x * canvas:GetWidth(), -y * canvas:GetHeight())
     local okF, f = pc(_G.GetPlayerFacing)
     if okF and tonumber(f) and arrow.SetRotation then arrow:SetRotation(f) end
     arrow:Show()
+end
+-- P3A.1: the locator ring pulses gold/cyan for a few seconds after the map opens or Me is clicked, then rests
+local function pulseRing()
+    if not ring then return end
+    local t = now()
+    if arrow and arrow:IsShown() and t < pulseUntil then
+        local ph = (pulseUntil - t) * 1.5
+        local k = 0.5 + 0.5 * math.sin(ph * 6.2831853)
+        ring:SetColorTexture(1 - k, 0.82 + 0.08 * k, k, 0.45 + 0.45 * math.abs(math.sin(ph * 3.14159265)))
+        ring:Show()
+    else ring:Hide() end
+end
+function MP.ArrowInfo()
+    local x, y, mode, tip = arrowXY()
+    return { x = x, y = y, mode = mode, tip = tip, map = cur, shown = not not (arrow and arrow:IsShown()) }
+end
+
+---------------------------------------------------------------- P3A.2 cartography: undiscovered subzones
+-- TorporSim_Data/MapOverlays.lua (tools/build-map-overlays.mjs from the installed OpenMap's Explore.lua) carries every
+-- "Explore <zone>" achievement piece: the subzone's edges in zone-map fractions, Douglas-Peucker simplified. 100% of the
+-- terrain stays visible everywhere; only subzones the game reports unexplored (C_MapExplorationInfo.GetExploredMapTextures
+-- empty) get the cartographer styling: a crisp 1.5px dashed outline plus one of nine tints, and an "Undiscovered: <Subzone>"
+-- hover label. The tint is saved (Settings > map.overlayTint); the dashes and tint follow zoom and pan with the canvas.
+MP.TINTS = {
+    darkened = { 0, 0, 0, 0.45 }, faded = { 0, 0, 0, 0.25 }, gray = { 0.45, 0.45, 0.45, 0.4 }, blue = { 0.15, 0.3, 0.6, 0.4 },
+    gold = { 0.85, 0.65, 0.1, 0.4 }, green = { 0.15, 0.55, 0.25, 0.4 }, red = { 0.65, 0.15, 0.15, 0.4 },
+    purple = { 0.45, 0.2, 0.55, 0.4 }, original = { 0, 0, 0, 0 },
+}
+local ovPool, ovSegs, ovState = {}, {}, { shown = 0, explored = 0 }
+local DASH, GAP = 6, 4 -- canvas px: the dash pattern of the cartographer outline
+
+local function subzoneName(p)
+    if p.name and p.name ~= "" then return p.name end
+    local i = info(p.area)
+    return i and i.name or nil
+end
+local function explored(area)
+    local C = _G.C_MapExplorationInfo
+    if not (C and type(C.GetExploredMapTextures) == "function") then return false end
+    local ok, t = pc(C.GetExploredMapTextures, cur, area)
+    return ok and type(t) == "table" and #t > 0 and true or false
+end
+local function sdb() -- the saved cartography settings live at TorporSimDB.map, top level (tests and settings UI read it there)
+    if type(_G.TorporSimDB) ~= "table" then _G.TorporSimDB = {} end
+    if type(_G.TorporSimDB.map) ~= "table" then _G.TorporSimDB.map = {} end
+    return _G.TorporSimDB.map
+end
+function MP.Tint()
+    local v = sdb().overlayTint
+    return (v and MP.TINTS[v]) and v or "darkened"
+end
+function MP.SetTint(name)
+    if not (name and MP.TINTS[name]) then return false end
+    sdb().overlayTint = name
+    MP.RefreshOverlays(); layoutOverlays()
+    return true
+end
+function MP.Canvas() return canvas end
+function MP.OverlayState() return { map = cur, tint = MP.Tint(), shown = ovState.shown, explored = ovState.explored } end
+local function ovFrame(i)
+    local f = ovPool[i]
+    if f and f:GetParent() ~= canvas then f:SetParent(canvas); f:SetFrameLevel((canvas:GetFrameLevel() or 1) + 20) end
+    if f then return f end
+    f = _G.CreateFrame("Frame", nil, canvas)
+    f:SetFrameLevel((canvas:GetFrameLevel() or 1) + 20)
+    f.t = f:CreateTexture(nil, "OVERLAY"); f.t:SetAllPoints()
+    f:SetScript("OnEnter", function(self)
+        local G = _G.GameTooltip
+        if G and self.tip then pc(G.SetOwner, G, self, "ANCHOR_RIGHT"); pc(G.SetText, G, self.tip); pc(G.Show, G) end
+    end)
+    f:SetScript("OnLeave", function() local G = _G.GameTooltip; if G then pc(G.Hide, G) end end)
+    ovPool[i] = f
+    return f
+end
+-- the dash fragments of one logical edge at the current zoom (fractions of the zone map): a 6px dash, 4px gap, on the canvas
+local function dashPieces(s)
+    local cw, ch = MP.VW * zoom, MP.VH * zoom
+    local dx, dy = (s.x2 - s.x1) * cw, (s.y2 - s.y1) * ch
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len < 1 then return nil end
+    local n = math.max(1, math.floor(len / (DASH + GAP)))
+    local out = {}
+    for j = 0, n - 1 do
+        local t0, t1 = j / n, (j + DASH / (DASH + GAP)) / n
+        out[#out + 1] = { x1 = s.x1 + (s.x2 - s.x1) * t0, y1 = s.y1 + (s.y2 - s.y1) * t0, x2 = s.x1 + (s.x2 - s.x1) * t1, y2 = s.y1 + (s.y2 - s.y1) * t1 }
+    end
+    return out
+end
+-- rebuild the draw list of the current map: one tint quad per undiscovered subzone (under its dashes), then the dash fragments
+function MP.RefreshOverlays()
+    ovState = { shown = 0, explored = 0 }
+    ovSegs = {}
+    if not (canvas and cur) then
+        for i = 1, #ovPool do ovPool[i]:Hide() end
+        return 0
+    end
+    local MO = ns.MapOverlays
+    local list = (MO and MO.pieces and MO.pieces[cur]) or {}
+    local tint = MP.TINTS[MP.Tint()]
+    local edges, quads = {}, {}
+    for _, p in ipairs(list) do
+        if explored(p.area) then
+            ovState.explored = ovState.explored + 1
+        else
+            ovState.shown = ovState.shown + 1
+            local tip = L["Undiscovered: "] .. (subzoneName(p) or tostring(p.area))
+            if not p.indoor then
+                local x0, y0, x1, y1 = 1, 1, 0, 0
+                for _, loop in ipairs(p.loops or {}) do
+                    for i = 1, #loop - 1, 2 do
+                        local x, y = loop[i], loop[i + 1]
+                        if x and y then
+                            if x < x0 then x0 = x end; if y < y0 then y0 = y end
+                            if x > x1 then x1 = x end; if y > y1 then y1 = y end
+                        end
+                    end
+                    for i = 1, #loop - 2, 2 do
+                        local xa, ya, xb, yb = loop[i], loop[i + 1], loop[i + 2], loop[i + 3]
+                        if xa and ya and xb and yb and (xa ~= xb or ya ~= yb) then edges[#edges + 1] = { x1 = xa, y1 = ya, x2 = xb, y2 = yb, tip = tip, area = p.area } end
+                    end
+                    local fx, fy, lx, ly = loop[1], loop[2], loop[#loop - 1], loop[#loop] -- close the silhouette
+                    if fx and fy and lx and ly and (fx ~= lx or fy ~= ly) then edges[#edges + 1] = { x1 = lx, y1 = ly, x2 = fx, y2 = fy, tip = tip, area = p.area } end
+                end
+                if x1 > x0 and tint[4] > 0 then quads[#quads + 1] = { tint = true, x1 = x0, y1 = y0, x2 = x1, y2 = y1, tip = tip, area = p.area } end
+            end
+        end
+    end
+    for _, q in ipairs(quads) do ovSegs[#ovSegs + 1] = q end
+    for _, e in ipairs(edges) do
+        for _, d in ipairs(dashPieces(e) or {}) do d.tip, d.area = e.tip, e.area; ovSegs[#ovSegs + 1] = d end
+    end
+    local n = 0
+    for _, s in ipairs(ovSegs) do
+        n = n + 1
+        local f = ovFrame(n)
+        f.ov, f.ovArea, f.ovTint, f.tip, f._seg = true, s.area, s.tint or nil, s.tip, s
+        if s.tint then f.t:SetColorTexture(tint[1], tint[2], tint[3], tint[4]) else f.t:SetColorTexture(0.95, 0.95, 0.92, 0.95) end
+        f:Show()
+    end
+    for i = n + 1, #ovPool do ovPool[i]:Hide() end
+    ovState.shown = n -- how many outline quads and dashes are on screen now
+    layoutOverlays()
+    return n
+end
+-- place every overlay frame on the canvas at the current zoom and pan (called by layout() and after a refresh)
+layoutOverlays = function()
+    if not canvas then return end
+    local cw, ch = MP.VW * zoom, MP.VH * zoom
+    for i, s in ipairs(ovSegs) do
+        local f = ovPool[i]
+        if f and f:IsShown() then
+            f:ClearAllPoints()
+            if s.tint then
+                f:SetSize((s.x2 - s.x1) * cw, (s.y2 - s.y1) * ch)
+                f:SetPoint("TOPLEFT", canvas, "TOPLEFT", s.x1 * cw, -s.y1 * ch)
+            else
+                local dx, dy = (s.x2 - s.x1) * cw, (s.y2 - s.y1) * ch
+                f:SetSize(math.max(1, math.sqrt(dx * dx + dy * dy)), 1.5)
+                f:SetPoint("CENTER", canvas, "TOPLEFT", (s.x1 + s.x2) / 2 * cw, -(s.y1 + s.y2) / 2 * ch)
+                if f.t.SetRotation then f.t:SetRotation(math.atan2(dy, dx)) end
+            end
+        end
+    end
 end
 
 function MP.SetMap(id)
     local i = info(id)
     if not (i and canvas) then return false end
     cur, zoom, ox, oy = id, 1, 0, 0
+    pulseUntil = now() + 4
     MP.Collect(id)
     for n, d in ipairs(drawn) do
         local t = pool[n]
@@ -223,6 +436,18 @@ function MP.SetZoom(z, cx, cy)
     ox, oy = MP.ZoomAt(zoom, ox, oy, cx or MP.VW / 2, cy or MP.VH / 2, z, MP.VW, MP.VH)
     zoom = z
     layout(); placeArrow(); MP.Refresh()
+end
+-- P3A.3: jump the view onto a map point (ship dock-to-dock jumps): switch map, zoom in, centre it
+function MP.Focus(map, fx, fy)
+    map = tonumber(map)
+    if map and map ~= cur and not MP.SetMap(map) then return false end
+    fx = math.max(0, math.min(1, tonumber(fx) or 0.5))
+    fy = math.max(0, math.min(1, tonumber(fy) or 0.5))
+    zoom = math.max(zoom, 2)
+    ox = MP.VW / 2 - fx * MP.VW * zoom
+    oy = fy * MP.VH * zoom - MP.VH / 2
+    layout(); placeArrow(); MP.Refresh()
+    return true
 end
 function MP.State()
     local i = info(cur)
@@ -281,7 +506,7 @@ local function build()
     sw.tip = L["Open the game's world map instead (this visit only)"]
     local town = T.Button(f, L["Town"], 56, function() if ns.MapLayer then pc(ns.MapLayer.ToggleDrawer) end end); town:SetPoint("RIGHT", sw, "LEFT", -6, 0)
     town.tip = L["TorporSim town pins: choose what shows, find the nearest mailbox, repair or flight master"]
-    local me = T.Button(f, L["Me"], 40, function() MP.SetMap(MP.PlayerMap()) end); me:SetPoint("RIGHT", town, "LEFT", -6, 0); me.tip = L["Your zone"]
+    local me = T.Button(f, L["Me"], 40, function() pulseUntil = now() + 4; MP.SetMap(MP.PlayerMap()) end); me:SetPoint("RIGHT", town, "LEFT", -6, 0); me.tip = L["Your zone"]
     local qb = T.Button(f, L["Quests"], 60, function() MP.TogglePanel() end); qb:SetPoint("RIGHT", me, "LEFT", -6, 0)
     qb.tip = L["Quest side panel: your quest log and the quests open in this zone"]
     local up = T.Button(f, L["Up"], 40, function() MP.ClickAt(0, 0, "RightButton") end); up:SetPoint("RIGHT", qb, "LEFT", -6, 0); up.tip = L["Continent (right-click on the map)"]
@@ -292,7 +517,16 @@ local function build()
     local bg = view:CreateTexture(nil, "BACKGROUND", nil, -8); bg:SetAllPoints(); bg:SetColorTexture(0.03, 0.05, 0.08, 1)
     canvas = _G.CreateFrame("Frame", nil, view)
     canvas:SetFrameLevel((view:GetFrameLevel() or 1) + 1)
-    arrow = canvas:CreateTexture(nil, "OVERLAY"); arrow:SetSize(24, 24); arrow:SetTexture("Interface\\Minimap\\MinimapArrow")
+    -- P3A.1: a dedicated top-level child Frame above every pin/overlay frame (the old MinimapArrow texture rendered blank)
+    arrow = _G.CreateFrame("Frame", nil, canvas)
+    arrow:SetSize(26, 26); arrow:SetFrameLevel((canvas:GetFrameLevel() or 1) + 95)
+    local at = arrow:CreateTexture(nil, "OVERLAY"); at:SetAllPoints(); at:SetTexture(ME_ARROW)
+    ring = arrow:CreateTexture(nil, "OVERLAY", nil, -1); ring:SetSize(40, 40); ring:SetPoint("CENTER")
+    ring:SetColorTexture(1, 0.82, 0, 0.8); ring:Hide()
+    arrow:SetScript("OnEnter", function(self)
+        if self._tip and _G.GameTooltip then local t = _G.GameTooltip; t:SetOwner(self, "ANCHOR_BOTTOM"); t:SetText(self._tip); t:Show() end
+    end)
+    arrow:SetScript("OnLeave", function() if _G.GameTooltip then _G.GameTooltip:Hide() end end)
     buildPanel(f); layoutPanel()
     local hold = _G.CreateFrame("Frame", nil, f); hold:SetFrameLevel((canvas:GetFrameLevel() or 1) + 60)
     hold:SetSize(420, 36); hold:SetPoint("TOP", view, "TOP", 0, -8)
@@ -316,7 +550,7 @@ local function build()
         acc = (acc or 0) + (tonumber(dt) or 0)
         if acc < 0.1 then return end -- 10 Hz, only while the map is open
         acc = 0
-        placeArrow()
+        placeArrow(); pulseRing()
         if view:IsMouseOver() then local cx, cy = cursorIn(); MP.HoverAt((cx - ox) / (MP.VW * zoom), (cy - oy) / (MP.VH * zoom)) else hover1:SetText(""); hover2:SetText("") end
     end)
     function f.GetCanvas() return canvas end
@@ -329,6 +563,7 @@ local function build()
     T.EscClose(f)
     if T.Skin then pc(T.Skin, f) end
     win, MP.frame = f, f
+    layoutPanel() -- win did not exist during the buildPanel/layoutPanel call above: widen for the quest panel now
     f:Hide() -- shown by Open (a new frame starts shown)
     return f
 end

@@ -6,7 +6,7 @@
 local _, ns = ...
 ns = ns or _G.TorporSim or {}
 _G.TorporSim = ns
-local D = { ADDON = "TorporSim_Data", KEYS = { ItemData = true, ItemSets = true, Instances = true } }
+local D = { ADDON = "TorporSim_Data", KEYS = { ItemData = true, ItemSets = true, Instances = true, Floors = true, MapOverlays = true, Consumables = true } }
 ns.DataAddon = D
 
 local function inCombat() local f = _G.InCombatLockdown; if type(f) ~= "function" then return false end; local ok, c = pcall(f); return ok and c and true or false end

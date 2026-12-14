@@ -2,19 +2,47 @@
 -- M.reset(over) installs a fresh Shaman character in _G; `over` fields replace the defaults.
 -- M.load(files...) loads addon files into a fresh TorporSim namespace and returns it.
 local M = {}
--- PUC lua5.1 has no `bit`: minimal unsigned shim (bxor/band/rshift on 32-bit values) so the suite also runs there.
+-- PUC lua5.1 has no `bit`: minimal unsigned shim (bxor/band/bor/bnot/rshift/lshift on 32-bit
+-- values) so the suite also runs there. Ed25519.lua needs bor/bnot/lshift for SHA-512/256.
+-- The client's bit library is variadic (bxor(a, b, c) etc.) and Crypto.lua/Ed25519.lua rely on that,
+-- so the per-bit predicate folds over every argument.
 if not _G.bit and not pcall(require, "bit") then
-    local function op(f) return function(a, b)
+    local function op(f) return function(a, ...)
+        local n = select("#", ...)
+        if n == 0 then return a == nil and 0 or a % 4294967296 end
+        if n == 1 then
+            -- two args is the hot path (bit.band per combat-log event): fold without a per-call table,
+            -- PUC's incremental GC would otherwise book ~48 KB of garbage per 1000 events
+            local b = (... ) % 4294967296
+            a = a % 4294967296
+            local r, p = 0, 1
+            for _ = 1, 32 do
+                local acc = a % 2
+                acc = (f(acc, b % 2) and 1 or 0)
+                if acc == 1 then r = r + p end
+                a = math.floor(a / 2)
+                b = math.floor(b / 2)
+                p = p * 2
+            end
+            return r
+        end
+        local vals = { a, ... }
+        for i = 1, n + 1 do vals[i] = vals[i] % 4294967296 end
         local r, p = 0, 1
-        a, b = a % 4294967296, b % 4294967296
         for _ = 1, 32 do
-            if f(a % 2, b % 2) then r = r + p end
-            a, b, p = math.floor(a / 2), math.floor(b / 2), p * 2
+            local acc = vals[1] % 2
+            for i = 2, n + 1 do acc = (f(acc, vals[i] % 2) and 1 or 0) end
+            if acc == 1 then r = r + p end
+            for i = 1, n + 1 do vals[i] = math.floor(vals[i] / 2) end
+            p = p * 2
         end
         return r
     end end
     _G.bit = { bxor = op(function(x, y) return x ~= y end), band = op(function(x, y) return x == 1 and y == 1 end),
-        rshift = function(a, n) return math.floor((a % 4294967296) / 2 ^ n) end }
+        bor = op(function(x, y) return x == 1 or y == 1 end),
+        bnot = function(a) return 4294967295 - (a % 4294967296) end,
+        rshift = function(a, n) return math.floor((a % 4294967296) / 2 ^ n) end,
+        lshift = function(a, n) return ((a % 4294967296) * 2 ^ n) % 4294967296 end }
 end
 local dir = (debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$")) or "."
 M.addon_dir = dir .. "/../TorporSim"
@@ -552,7 +580,7 @@ function M.sandbox(T)
             T[k] = function()
                 local saved = {}
                 for n, v in pairs(_G) do saved[n] = v end
-                local ok, err = pcall(f)
+                local ok, err = xpcall(f, function(e) return debug.traceback(tostring(e), 2) end)
                 for n in pairs(_G) do if saved[n] == nil then _G[n] = nil end end
                 for n, v in pairs(saved) do _G[n] = v end
                 if not ok then error(err, 0) end

@@ -377,9 +377,15 @@ function P.Range(id, ah, from)
         end
         for _, p in ipairs(P.ParseRaw(r.r)) do have[floor(p.at / DAY)] = true; if p.at >= from then out[#out + 1] = p end end
     end
-    local n, ms, today = #out, P.Master(id, ah), floor(now() / DAY)
+    local n, ms, today, hs = #out, P.Master(id, ah), floor(now() / DAY), P.Hist(id, ah)
     for i, p in ipairs(ms) do -- older than 15 days a guild point covers up to the next one (it is a week or 30 days); newer ones are one day
         local stop = (p.day < today - 15 and ms[i + 1]) and ms[i + 1].day or p.day + 1
+        local own = false
+        for d = p.day, stop - 1 do if have[d] then own = true; break end end
+        if not own and stop * DAY > from then out[#out + 1] = p end
+    end
+    for i, p in ipairs(P.Hist(id, ah)) do -- the Blizzard history (owner 4.21 P2B.2c): where neither we nor the guild cover the day
+        local stop = (p.daily and p.day < today - 15 and hs[i + 1] and hs[i + 1].daily) and hs[i + 1].day or p.day + 1
         local own = false
         for d = p.day, stop - 1 do if have[d] then own = true; break end end
         if not own and stop * DAY > from then out[#out + 1] = p end
@@ -446,6 +452,52 @@ function P.BlizzardText(id, ah, coin)
     if b.m14 then s = s .. ", " .. tr("14 days") .. " " .. coin(b.m14) end
     if b.trend then s = s .. string.format(", %+d%%", b.trend) end
     return s
+end
+
+-- PH.Hist(itemID, ah) -> the Blizzard feed's thinned history of the item, oldest first (owner 4.21 P2B.2c): the launch-to-today daily
+-- series (points shaped like the guild's, daily = true) and the last 14 days of points (hourly, then 6-hour buckets), each
+-- {source = "Blizzard"}, base 36 rows of day, min, median, qty fields (the server abbreviates the median field). TorporSimPriceMaster.bnet.hist = { Alliance | Neutral =
+-- { days, points } } (aggro-guild server/bnet-ah.js bnetHistory). Never Horde, never another realm type; the market's RMT cap cuts an
+-- over-the-top median down to the lowest. -> array (empty when there is nothing).
+function P.Hist(id, ah)
+    local m = _G.TorporSimPriceMaster
+    if m == nil and ns.GD and ns.GD.Data then pc(ns.GD.Data); m = _G.TorporSimPriceMaster end
+    local b = type(m) == "table" and type(m.bnet) == "table" and m.bnet
+    if not b then return {} end
+    local mine = ns.RealmType and ns.RealmType(realm())
+    if mine and type(b.realm) == "string" and b.realm ~= "" and b.realm ~= mine then return {} end
+    local h = b.hist
+    if type(h) ~= "table" then return {} end
+    h = h[ahKey(ah)]
+    if type(h) ~= "table" then return {} end
+    -- Market's RMT guard (4.20.1): a feed whose lowest is a gold seller's listing is no price; prices over the cap cut to the lowest
+    local M, A = ns.Market, ns.AH
+    local cap = M and M.CapOf and A and A.Latest and pc(M.CapOf, pc(A.Latest, ah), num(id))
+    local out = {}
+    local s = type(h.days) == "table" and h.days[num(id) or 0]
+    if type(s) == "string" then
+        for seg in s:gmatch("[^;]+") do
+            local a, b2, c, d = seg:match("^([^,]*),([^,]*),([^,]*),([^,]*)$")
+            local day, mn, md, q = a and d36(a), b2 and d36(b2), c and d36(c), d and d36(d)
+            if day and mn and md and q then
+                if cap and md > cap then md = mn end
+                out[#out + 1] = { day = day, at = day * DAY + DAY / 2, min = mn, avg = md, max = md, close = md, qty = q, n = 1, daily = true, source = "Blizzard" }
+            end
+        end
+    end
+    s = type(h.points) == "table" and h.points[num(id) or 0]
+    if type(s) == "string" then
+        for seg in s:gmatch("[^;]+") do
+            local a, b2, c, d = seg:match("^([^,]*),([^,]*),([^,]*),([^,]*)$")
+            local at, mn, md, q = a and d36(a), b2 and d36(b2), c and d36(c), d and d36(d)
+            if at and mn and md then
+                if cap and md > cap then md = mn end
+                out[#out + 1] = { at = at, min = mn, median = md, qty = q or 0, mv = md, day = floor(at / DAY), source = "Blizzard" }
+            end
+        end
+    end
+    table.sort(out, function(x, y) return x.at < y.at end)
+    return out
 end
 
 -- PH.Stats(itemID, ah, window) -> {avg, min, max, n (scans), last (newest point), low (the cheapest point), first} | nil.

@@ -703,4 +703,101 @@ if _G.CreateFrame then
         P.frame = f
     end)
 end
+
+---------------------------------------------------------------- 4.21 P3B.1: the 4-tier in-dungeon position solver
+-- The client restricts C_Map.GetPlayerMapPosition inside Classic dungeons (16001), so the dungeon map needs a second leg:
+-- dead-reckoning from the verified entrance portal, clamped onto the extracted WMO corridor grid, with stair/ramp floor
+-- switches and zero-drift re-anchors. Ticks at 10 Hz from whoever opens the dungeon window (Tracker.DungeonWindow).
+--   tier 1  direct map/world pos, exact
+--   tier 2  anchor + integrated facing x speed, clamped to the corridor rects, exact = false
+--   tier 3  re-anchored on a known boss/rare/quest NPC or a named subzone room, exact
+-- floors: ns.Floors/GuildData floors table: { f = { {n, u} } per floor, entrance = {floor,x,y}, span = {w,h} per floor,
+--   walk = { [floor] = { {x0,y0,x1,y1} } }, stairs = { {floor,x,y,r,to,tx,ty} }, rooms = { [subzone] = {floor,x,y} },
+--   known = { [npc] = {floor,x,y} }, p = { {boss,floor,x,y} } }. Everything but f/p is optional on public installs.
+P.DPS_HZ = 10
+P.DPS_SPAN = 100 -- yards across a floor when the floors table carries no span: the clamp still holds the line
+P.dps = nil
+local function dpsUI(s) local F = s.floors or {}; local f = F.f and F.f[s.floor]; return f and f.u end
+local function dpsClamp(rects, x, y)
+    if not rects or not rects[1] then return x, y end
+    for _, r in ipairs(rects) do if x >= r[1] and x <= r[3] and y >= r[2] and y <= r[4] then return x, y end end
+    local bx, by, bd = x, y, math.huge
+    for _, r in ipairs(rects) do
+        local px = math.max(r[1], math.min(r[3], x)); local py = math.max(r[2], math.min(r[4], y))
+        local d = (px - x) * (px - x) + (py - y) * (py - y)
+        if d < bd then bd = d; bx, by = px, py end
+    end
+    return bx, by
+end
+local function dpsKnown(F, name)
+    if not name then return nil end
+    local k = tostring(name):lower()
+    local r = F.rooms and F.rooms[name]
+    if r then return r end
+    r = F.known and F.known[name]
+    if r then return r end
+    for _, p in ipairs(F.p or {}) do if tostring(p[1]):lower() == k then return { floor = p[2], x = p[3], y = p[4] } end end
+    return nil
+end
+function P.DungeonOpen(inst, floors)
+    local F = floors or {}
+    local ent = F.entrance or { floor = 1, x = 0.5, y = 0.5 }
+    P.dps = { inst = inst, floors = F, x = ent.x, y = ent.y, floor = ent.floor or 1, yaw = 0, tier = 0, exact = false, last = nil }
+    return P.dps
+end
+function P.DungeonClose() P.dps = nil end
+function P.DungeonState() return P.dps end
+function P.DungeonStep(api, t)
+    local s = P.dps
+    if not s then return nil end
+    local F = s.floors or {}
+    local ui = dpsUI(s)
+    if api and api.mapPos and ui then
+        local x, y = api.mapPos(ui)
+        if type(x) == "number" and type(y) == "number" and x >= 0 and x <= 1 and y >= 0 and y <= 1 then
+            s.x, s.y, s.tier, s.exact = x, y, 1, true
+            s.last = t or s.last
+            return s
+        end
+    end
+    s.tier, s.exact = math.max(s.tier or 0, 2), false -- the client hides the pos again: we are dead-reckoning now
+    local last = s.last
+    s.last = t or s.last
+    if last and t and t > last then
+        local dt = t - last
+        local yaw = api and api.facing and api.facing() or s.yaw
+        if type(yaw) == "number" then s.yaw = yaw end
+        local sp = api and api.speed and api.speed() or 0
+        if type(sp) ~= "number" then sp = 0 end
+        local span = (F.span and F.span[s.floor]) or { w = P.DPS_SPAN, h = P.DPS_SPAN }
+        if dt > 0 and sp > 0 then
+            local nx = s.x + math.sin(s.yaw) * sp * dt / (span.w or P.DPS_SPAN)
+            local ny = s.y - math.cos(s.yaw) * sp * dt / (span.h or P.DPS_SPAN)
+            local hit
+            for _, st in ipairs(F.stairs or {}) do
+                if st.floor == s.floor and math.abs(nx - st.x) <= (st.r or 0.05) and math.abs(ny - st.y) <= (st.r or 0.05) then hit = st; break end
+            end
+            if hit then
+                s.floor, s.x, s.y = hit.to or s.floor, hit.tx or hit.x, hit.ty or hit.y
+            else
+                nx, ny = dpsClamp(F.walk and F.walk[s.floor], nx, ny)
+                s.x = math.max(0, math.min(1, nx)); s.y = math.max(0, math.min(1, ny))
+            end
+            s.tier, s.exact = 2, false
+        else
+            s.tier = math.max(s.tier, 2)
+        end
+    end
+    return s
+end
+function P.DungeonReanchor(name)
+    local s = P.dps
+    if not s then return nil end
+    local pt = dpsKnown(s.floors or {}, name)
+    if not pt then return nil end
+    s.x, s.y, s.floor = pt.x or s.x, pt.y or s.y, pt.floor or s.floor
+    s.tier, s.exact = 3, true
+    return s
+end
+
 return P

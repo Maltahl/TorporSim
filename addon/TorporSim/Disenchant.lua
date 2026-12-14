@@ -54,11 +54,12 @@ D.NAMES = { [10940] = "Strange Dust", [11083] = "Soul Dust", [11137] = "Vision D
     [11134] = "Lesser Mystic Essence", [11135] = "Greater Mystic Essence", [11174] = "Lesser Nether Essence", [11175] = "Greater Nether Essence",
     [16202] = "Lesser Eternal Essence", [16203] = "Greater Eternal Essence", [10978] = "Small Glimmering Shard", [11084] = "Large Glimmering Shard",
     [11138] = "Small Glowing Shard", [11139] = "Large Glowing Shard", [11177] = "Small Radiant Shard", [11178] = "Large Radiant Shard",
-    [14343] = "Small Brilliant Shard", [14344] = "Large Brilliant Shard", [20725] = "Nexus Crystal" }
+    [14343] = "Small Brilliant Shard", [14344] = "Large Brilliant Shard", [20725] = "Nexus Crystal",
+    [274030] = "Malleable Essence of Nature" } -- Forever; pre-Dec-14 crafted raid DE, filtered below (D.CraftRaid)
 D.MATS = {}
 for id in pairs(D.NAMES) do D.MATS[id] = true end
 D.MAT_ORDER = { 10940, 11083, 11137, 11176, 16204, 10938, 10939, 10998, 11082, 11134, 11135, 11174, 11175, 16202, 16203,
-    10978, 11084, 11138, 11139, 11177, 11178, 14343, 14344, 20725 }
+    10978, 11084, 11138, 11139, 11177, 11178, 14343, 14344, 20725, 274030 }
 
 ---------------------------------------------------------------- the sums (pure)
 -- what an item breaks into: ilvl, quality (2 green, 3 blue, 4 purple), classID (2 weapon, 4 armor) -> parts | nil
@@ -166,15 +167,40 @@ function D.Observed(key, salv)
 end
 -- what an item breaks into, with where it comes from: "salv" (my Salvager results, when priced by them), "plain" (my results)
 -- or "table" (the estimate). -> parts, source
-function D.Parts(ilvl, quality, classID, by)
+-- Dec 11-12 hotfix: crafted raid items (Artisan's Tier, LimitCategory 708) no longer grant a Malleable Essence of
+-- Nature (274030), so it is filtered out even when an observed band still lists it from before the hotfix.
+D.CRAFT_RAID_LIMIT = 708
+function D.CraftRaid(info)
+    info = type(info) == "table" and info or nil
+    return info ~= nil and num(info.limit) == D.CRAFT_RAID_LIMIT
+end
+local function dropMalleable(parts)
+    if not parts then return nil end
+    local out = {}
+    for _, p in ipairs(parts) do if p[1] ~= 274030 then out[#out + 1] = p end end
+    if parts.observed then out.observed = true end
+    return out
+end
+function D.Parts(ilvl, quality, classID, by, craftedRaid)
     local t = D.TableParts(ilvl, quality, classID)
     if not t then return nil end
     local key = D.OutBand(quality, ilvl, classID)
     by = by or D.PriceBy()
-    if by == "salv" then local p = D.Observed(key, true); if p then return p, "salv" end end
-    local p = D.Observed(key, false)
-    if p then return p, "plain" end
-    return t, "table"
+    local p
+    if by == "salv" then p = D.Observed(key, true); if p then return craftedRaid and dropMalleable(p) or p, "salv" end end
+    p = D.Observed(key, false)
+    if p then return craftedRaid and dropMalleable(p) or p, "plain" end
+    return craftedRaid and dropMalleable(t) or t, "table"
+end
+-- Pre-Dec-14 hold: the three new raids (Barrow Deeps 10p, Hyjal Summit 20p, Onyxia's Lair 40p) carry BoP drops whose
+-- value changes with the Monday Dec 14 loot rework, so Disenchant/Sell/Butler badge them until the scan diff lands.
+D.HOLD_RAIDS = { ["The Barrow Deeps"] = true, ["Hyjal Summit"] = true, ["Onyxia's Lair"] = true }
+function D.HoldUntil() return (_G.HoldTime or os.time)({ year = 2026, month = 12, day = 14, hour = 0, min = 0 }) end
+function D.HoldBadge(inst, now)
+    inst = inst and tostring(inst) or nil
+    now = num(now) or os.time()
+    if inst and D.HOLD_RAIDS[inst] and now < D.HoldUntil() then return "Hold Raid Drops Until Dec 14 Rework" end
+    return nil
 end
 local function materials(results)
     local out, any = {}, false

@@ -462,10 +462,28 @@ local function readOne(id)
     if type(info) ~= "table" or not safe(info) then return nil end
     local lead, act, age, mem, del = info.leaderName, info.activityID, info.age, info.numMembers, info.isDelisted
     if not (safe(lead) and safe(act) and safe(age) and safe(mem) and safe(del)) then return nil end -- a secret field: skip the listing
-    return { id = id, leader = type(lead) == "string" and lead or nil, activity = act, age = num(age) or 0, members = num(mem) or 0, delisted = del == true }
+    local row = { id = id, leader = type(lead) == "string" and lead or nil, activity = act, age = num(age) or 0, members = num(mem) or 0, delisted = del == true }
+    -- 4.21 P4.1: leader detail and per-member rows from the extended result API; a secret field skips that value only
+    local ln, ll, lc = pc(_G.C_LFGList.GetSearchResultLeaderInfo, id)
+    if safe(ln) and type(ln) == "string" then row.leaderName = ln end
+    if safe(ll) then row.leaderLevel = num(ll) end
+    if safe(lc) then row.leaderClass = num(lc) end
+    local ppl = {}
+    for i = 1, math.min(row.members or 0, 25) do
+        local pn, pl, pcid, pr = pc(_G.C_LFGList.GetSearchResultPlayerInfo, id, i)
+        if safe(pn) and type(pn) == "string" then
+            local m = { name = pn }
+            if safe(pl) then m.level = num(pl) end
+            if safe(pcid) then m.classId = num(pcid) end
+            if safe(pr) then m.role = num(pr) end
+            ppl[#ppl + 1] = m
+        end
+    end
+    if #ppl > 0 then row.people = ppl end
+    return row
 end
+-- 4.21 P4.1: the public board search/read is unblocked out of the box; C.Enabled() gates only the addon whispers
 function C.Refresh()
-    if not C.Enabled() then return end
     if lockdown() then
         stale, notice = true, "Chat restriction is on (boss fight): the group finder cards wait. Showing the last list."
         return
@@ -529,7 +547,7 @@ function C.OnEvent(ev)
 end
 -- our own button's click (or a click-bound key) is the only thing that searches
 function C.SearchClick()
-    if not C.Enabled() or lockdown() or inCombat() then return false end
+    if lockdown() or inCombat() then return false end
     local t = now()
     if search.state == "searching" and search.at and t - search.at < C.SEARCH_WAIT then return false end
     if search.last and t - search.last < C.SEARCH_GAP then return false end
@@ -575,7 +593,16 @@ end
 
 C.hooked = false
 local ev
+-- 4.21 P4.1: the Blizzard vanilla-style board auto-loads out of combat so the public search has a UI to click
+function C.LoadBlizzard()
+    if inCombat() then return false end
+    local f = _G.LoadAddOn
+    if type(f) ~= "function" then return false end
+    pc(f, "Blizzard_GroupFinder_VanillaStyle")
+    return true
+end
 function C.Enable()
+    C.LoadBlizzard()
     if not C.Enabled() or C.hooked then return end
     local function hook()
         if C.hooked or type(_G.hooksecurefunc) ~= "function" or type(_G.LFGBrowseSearchEntry_Update) ~= "function" then return end

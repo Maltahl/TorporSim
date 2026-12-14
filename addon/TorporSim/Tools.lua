@@ -680,6 +680,14 @@ R("enchant.queue_best", { kind = "action", desc = "Add the planned (else best) e
         local r = need("Enchants").Queue(a.slot)
         return r ~= nil and r.added > 0
     end })
+-- 4.21 P5.10 Enchant Stack: the planned-enchants stack over the worn ones (Enchants.lua E.StackRows).
+R("enchant.stack", { kind = "read", desc = "The planned-enchants stack: one row per decided slot, worn or planned",
+    args = {}, returns = "{ pending, { { inv, slot, wornId, plannedId, plannedName, status } } }",
+    run = function()
+        local E = need("Enchants")
+        local rows = E.StackRows()
+        return { pending = rows[1] and rows[1].k == "step" or false, rows = rows }
+    end })
 R("runs.list", { kind = "read", desc = "The player's newest dungeon runs", args = { n = { type = "number", min = 1, max = 5 } },
     returns = "{ { inst, dur (s), when } }",
     run = function(a)

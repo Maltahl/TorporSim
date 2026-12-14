@@ -3,7 +3,7 @@
 ## Notes: Gear Planner, BiS lists, dungeon tracker and exports for wowsim.torpor.dk; gear upgrades for your level; AH scan, professions, guild roster and Warlords Forever PvP lists for aggro.torpor.dk
 ## Author: TorporSim
 ## IconTexture: Interface\AddOns\TorporSim\Media\torporsim_icon
-## Version: 4.20.2
+## Version: 4.22.0
 ## X-License: GPL-3.0-or-later
 ## OptionalDeps: OneForAll, TomTom, TorporSim_Guild
 ## SavedVariables: TorporSimDB
@@ -15,6 +15,7 @@ Secrets.lua
 Diagnostics.lua
 Json.lua
 Theme.lua
+HolidayThemes.lua
 Log.lua
 Governor.lua
 Settings.lua
@@ -152,6 +153,8 @@ CheatSheet.lua
 Sniper.lua
 John.lua
 Campfire.lua
+SleepingBags.lua
+LevelConsumables.lua
 GuildData.lua
 Lfg.lua
 LFGPost.lua
@@ -163,6 +166,7 @@ JournalSets.lua
 PartyQuests.lua
 JournalView.lua
 DungeonPins.lua
+DungeonMapWindow.lua
 RouteFollow.lua
 BGTimers.lua
 GuildTabs.lua

@@ -17,6 +17,9 @@ local DAY = 86400
 local GOLD, GREEN, RED, MUTED = { 0.94, 0.73, 0.22 }, { 0.30, 0.86, 0.42 }, { 0.86, 0.10, 0.22 }, { 0.6, 0.63, 0.68 }
 local BLUE = { 0.40, 0.70, 1.00 } -- lowest buyout line; TSM line of the sparkline
 local YELLOW = { 1.00, 0.86, 0.18 } -- market value line next to the blue lowest line
+local QTYC = { 0.22, 0.74, 0.97 } -- listed qty: the sub-chart strip's bars (owner wishlist 4.21)
+local QTYCAP = { 0.55, 0.93, 1 } -- the strip bars' 1px bright cap
+M.QTYC = QTYC
 M.GOLD, M.GREEN, M.RED = GOLD, GREEN, RED
 local function pc(f, ...) if type(f) ~= "function" then return nil end local ok, a, b, c = pcall(f, ...); if ok then return a, b, c end end
 local function num(v) v = tonumber(v); if v and v == v and v ~= math.huge and v ~= -math.huge then return v end end
@@ -643,6 +646,26 @@ function M.LineStats(line)
     end
     return { min = lo, max = hi, avg = n > 0 and s / n or nil }
 end
+-- listed quantity stats (owner wishlist 4.21): {now, avg, low, peak} of the listed counts per scan; scans are old -> new,
+-- so the newest point with a quantity is "now". Feeds the chart's qty strip and the always-visible supply line.
+function M.Supply(vol)
+    local n, s, lo, hi, now = 0, 0, nil, nil, nil
+    for _, p in ipairs(vol or {}) do
+        local q = num(p[2])
+        if q and q >= 0 then
+            n, s = n + 1, s + q
+            if not lo or q < lo then lo = q end
+            if not hi or q > hi then hi = q end
+            now = q
+        end
+    end
+    if n == 0 then return nil end
+    return { now = now, avg = s / n, low = lo, peak = hi }
+end
+function M.SupplyLine(q)
+    if not q then return nil end
+    return string.format(L["Listed: now %d · avg %d · low %d · peak %d"], math.floor(q.now + 0.5), math.floor(q.avg + 0.5), q.low, q.peak)
+end
 -- the detail's "Price history" chart: market value (gold) and lowest buyout (blue) as thin point-to-point lines, 3 gold y labels
 -- (max, middle, min) on faint grid lines, the first day bottom left and the last point's time bottom right, a dot on each last
 -- point. One point: both dots with their values and "Next scan adds a point". Returns frame with :Set(mv, lb), nil without CreateFrame.
@@ -654,7 +677,11 @@ function M.PriceChart(parent, w, h, compact)
     local T = ns.Theme and ns.Theme.WHITE8 or "Interface\\Buttons\\WHITE8X8"
     local GL, BOT, TOP = compact and 32 or 40, 12, 5 -- y label gutter, x label band, top pad
     local RG = compact and 40 or 48 -- right gutter: the reference labels (avg, TSM) beside the plot, never on its lines
-    local x0, x1, y0, y1 = GL, w - 4 - RG, BOT + 2, h - TOP
+    -- the LISTED QTY strip (owner wishlist 4.21): its own band directly below the price plot, above the date labels,
+    -- sharing the exact X time axis. 30px on a full panel; less on the small ones, never eating the plot.
+    local QH = h >= 120 and 30 or h >= 80 and 20 or 12
+    -- 12px of air above the strip: the strip's "Peak" tick and the plot's min-price tick are both 10px tall and share the left gutter
+    local x0, x1, y0, y1 = GL, w - 4 - RG, BOT + 14 + QH, h - TOP
     f.box = { x0 = x0, x1 = x1, rg = RG, w = w } -- the right gutter's labels end at x1 + RG + 2 <= w
     local canLine = type(f.CreateLine) == "function"
     local tex, lines, labels, used, usedL, usedF = {}, {}, {}, 0, 0, 0
@@ -740,7 +767,8 @@ function M.PriceChart(parent, w, h, compact)
     function f:Resize(nw, nh)
         w, h = nw, nh
         pcall(f.SetSize, f, w, h)
-        x1, y1 = w - 4 - RG, h - TOP
+        QH = nh >= 120 and 30 or nh >= 80 and 20 or 12
+        x1, y0, y1 = w - 4 - RG, BOT + 14 + QH, nh - TOP
         f.box = { x0 = x0, x1 = x1, rg = RG, w = w }
         pcall(hov.ClearAllPoints, hov); pcall(hov.SetPoint, hov, "BOTTOMLEFT", f, "BOTTOMLEFT", x0, y0); pcall(hov.SetPoint, hov, "TOPRIGHT", f, "BOTTOMLEFT", x1, y1)
         if type(rawget(f, "last")) == "table" then f:Set(unpack(f.last, 1, 8)) end
@@ -748,7 +776,7 @@ function M.PriceChart(parent, w, h, compact)
     -- vol: {{d, listed quantity}} (faint bars); the chosen range (M.ChartRange) filters every line; avg dashed, the lowest point green
     function f:Set(mv, lb, refs, mv2, lb2, name2, vol, avg)
         f.last = { mv, lb, refs, mv2, lb2, name2, vol, avg }
-        f.stats, f.geo = nil, nil
+        f.stats, f.geo, f.qty = nil, nil, nil
         pcall(function()
             local days = M.ChartRange()
             local nowD = (tonumber(pc(_G.time)) or os.time()) / DAY
@@ -759,14 +787,37 @@ function M.PriceChart(parent, w, h, compact)
             used, usedL, usedF = 0, 0, 0
             mv2, lb2 = mv2 or {}, lb2 or {}
             local function cat(a, b) local o = {} for _, p in ipairs(a) do o[#o + 1] = p end for _, p in ipairs(b) do o[#o + 1] = p end return o end
+            -- the X domain covers every series (both price lines and the qty points): the strip shares the exact time axis
+            local d0, d1 = math.huge, -math.huge
+            for _, l in ipairs({ mv, lb, mv2, lb2, vol }) do for _, p in ipairs(l) do d0, d1 = math.min(d0, p[1]), math.max(d1, p[1]) end end
+            local function X(d) return d1 > d0 and x0 + (d - d0) / (d1 - d0) * (x1 - x0) or x1 end
+            -- the LISTED QTY strip: cyan bars with a 1px bright cap, "Peak"/"0" ticks on the left, "N listed" badge right
+            local sy0 = BOT + 2
+            local qpeak = 0
+            for _, p in ipairs(vol) do qpeak = math.max(qpeak, num(p[2]) or 0) end
+            f.qty = M.Supply(vol)
+            local function drawStrip()
+                if qpeak <= 0 then return end
+                local bw = math.max(1, math.min(8, (x1 - x0) / math.max(1, #vol) - 1))
+                for _, p in ipairs(vol) do
+                    local q = num(p[2]) or 0
+                    if q > 0 then
+                        local bh, x = QH * q / qpeak, X(p[1])
+                        tx(QTYC, 0.48, x - bw / 2, sy0, bw, bh)
+                        tx(QTYCAP, 0.95, x - bw / 2, sy0 + math.max(bh, 1) - 1, bw, 1)
+                    end
+                end
+                -- the "Peak" tick needs 10px above the strip's top edge: on the 12px strips there is no room, so only the "0" tick
+                if QH >= 20 then label(L["Peak"], QTYC, "BOTTOMRIGHT", x0 - 3, sy0 + QH - 7) end
+                label("0", QTYC, "BOTTOMRIGHT", x0 - 3, sy0 - 1)
+                if f.qty then plated(string.format(L["%d listed"], f.qty.now), QTYC, sy0 + QH / 2 - 6) end
+            end
             local lo, hi = M.Range(cat(mv, mv2), cat(lb, lb2), refs)
-            if not lo then -- no points: the empty frame (grid lines, baseline) so an unscanned AH looks like the other panel
+            if not lo then -- no points: the empty frame (grid lines, baseline) so an unscanned AH looks like the other panel; the qty strip still shows
                 for k = 0, 3 do tx(MUTED, k == 0 and 0.5 or 0.16, x0, y0 + (y1 - y0) * k / 3, x1 - x0, 1) end
+                drawStrip()
                 return
             end
-            local d0, d1 = math.huge, -math.huge
-            for _, l in ipairs({ mv, lb, mv2, lb2 }) do for _, p in ipairs(l) do d0, d1 = math.min(d0, p[1]), math.max(d1, p[1]) end end
-            local function X(d) return d1 > d0 and x0 + (d - d0) / (d1 - d0) * (x1 - x0) or x1 end
             local function Y(v) return y0 + (v - lo) / (hi - lo) * (y1 - y0) end
             f.geo = { d0 = d0, d1 = d1, X = X, Y = Y, mv = #mv > 0 and mv or mv2, lb = #lb > 0 and lb or lb2 }
             for k = 0, 3 do -- 4 grid lines; min and max labelled just left of the plot; the lowest is the baseline
@@ -774,10 +825,8 @@ function M.PriceChart(parent, w, h, compact)
                 tx(MUTED, k == 0 and 0.5 or 0.16, x0, Y(v), x1 - x0, 1)
                 if k == 0 or k == 3 then label(M.CoinAxis(v), GOLD, "RIGHT", x0 - 3, Y(v)) end
             end
-            -- volume: faint bars up to a third of the plot for the listed quantity at each scan
-            local vmax = 0
-            for _, p in ipairs(vol) do vmax = math.max(vmax, num(p[2]) or 0) end
-            if vmax > 0 then for _, p in ipairs(vol) do local bh = (y1 - y0) / 3 * (num(p[2]) or 0) / vmax; if bh >= 1 then tx(MUTED, 0.18, X(p[1]) - 1, y0, 3, bh) end end end
+            -- the listed quantity: its own strip below the plot (owner wishlist 4.21; the old faint bars inside the plot are gone)
+            drawStrip()
             -- the range's average (market value) dashed and labelled; the lowest point marked green
             local st = M.LineStats(mv)
             st.avg = num(avg) or st.avg
@@ -1370,11 +1419,11 @@ end
 -- Top to bottom: item, "Auction house" grid, "Price history" chart with its legend, Search / Link buttons, TSM credit, bags,
 -- suggested price, Post / Cancel. ("Open profession" is left out: opening a profession from an addon button needs a protected call.)
 local LAY = {
-    full = { icon = 36, w = 280, ah = -44, grid = -60, row = 14, hint = -130, ph = -146, chart = -162, chartH = 86, tools = -252, toolsH = 20,
-        note = -276, bags = -290, plan = -304, planH = 28, btn = -334, h = 356 },
-    compact = { icon = 28, w = 228, ah = -32, grid = -46, row = 12, ph = -108, chart = -122, chartH = 62, tools = -188, toolsH = 18,
-        note = -208, bags = -222, plan = -236, planH = 26, btn = -264, h = 286 }, -- 5 grid rows; AuctionTools' dock lines start under h
-}
+    full = { icon = 36, w = 280, ah = -44, grid = -60, row = 14, hint = -130, ph = -146, chart = -172, chartH = 86, tools = -262, toolsH = 20,
+        note = -286, bags = -300, plan = -314, planH = 28, btn = -344, h = 366 },
+    compact = { icon = 28, w = 228, ah = -32, grid = -46, row = 12, ph = -108, chart = -132, chartH = 62, tools = -198, toolsH = 18,
+        note = -218, bags = -232, plan = -246, planH = 26, btn = -274, h = 296 }, -- 5 grid rows; AuctionTools' dock lines start under h
+} -- P2B.1: the supply summary line under the "Price history" heading took 10 px, everything below it moved
 M.LAY = LAY
 -- a detail layout c resized to width w and chart height chartH: what sits under the chart moves by the change
 function M.LayDetail(c, w, chartH)
@@ -1387,7 +1436,7 @@ end
 -- the Market tab for a content pane of w x h: table width lw (~40%; ~34% from 900 px, then always two panels) | detail width dw; the detail shows the two auction houses
 -- (faction, neutral) as panels: mode "two" (side by side, panel width pw), "stack" (one above the other) or "one" (too small:
 -- one panel and a switch). Number columns from the row's right edge {r (offset), w}, the item name column takes the rest.
-local PANEL_FIX, HEAD_H, SHARED_H = 138, 44, 150 -- a panel without its chart; the item header; hint, buttons, bags, plan, Post
+local PANEL_FIX, HEAD_H, SHARED_H = 147, 44, 150 -- a panel without its chart; the item header; hint, buttons, bags, plan, Post (P2B.1: +9 for the supply line)
 M.PANEL_FIX = PANEL_FIX
 M.SHARED_H = SHARED_H
 M.SHARED_BUY = 98 -- the shared part without the Post / Cancel row (opts.buy: Shopping, Cheap upgrades)
@@ -1481,6 +1530,11 @@ function M.View(parent, compact)
     local sq2 = part(Th.Fill(v, BLUE)); sq2:SetSize(7, 7); sq2:SetPoint("TOPRIGHT", v, "TOPRIGHT", -(lw + 4), c.ph - 3)
     mvT:SetPoint("TOPRIGHT", sq2, "TOPLEFT", -8, 2)
     local sq1 = part(Th.Fill(v, GOLD)); sq1:SetSize(7, 7); sq1:SetPoint("RIGHT", mvT, "LEFT", -4, 0)
+    -- P2B.1: a "Listed qty" swatch in the legend, and the supply summary line under the heading, always visible
+    local qtyT = part(v:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")); Th.SetColor(qtyT, Th.C.muted)
+    qtyT:SetText(L["Listed qty"]); qtyT:SetPoint("RIGHT", sq1, "LEFT", -8, 0)
+    local qtySw = part(Th.Fill(v, QTYC)); qtySw:SetSize(7, 7); qtySw:SetPoint("RIGHT", qtyT, "LEFT", -4, 0)
+    v.supply = part(text(c.ph - 15, nil, QTYC)); v.supply:SetWordWrap(false)
     v.chart = part(M.PriceChart(v, c.w, c.chartH, compact)); v.chart:SetPoint("TOPLEFT", 0, c.chart)
     local bw = (c.w - 6) / 2
     v.search = part(Th.Button(v, L[compact and "Search AH" or "Search auction house"], bw, function() if v.id then M.SearchAH(v.id) end end, false, c.toolsH))
@@ -1580,7 +1634,11 @@ function M.Paint(v, id)
     local flip = R and R.FlipChip and m.min and R.FlipChip(m.vendor, m.min, 1)
     if v.hint then v.hint:SetText(flip or arb or st and (M.Hint(M.NameOf(m.id), st.last, st.ma30) or M.Seller(st.qtyChange) or "") or "") end
     local o = m.other
-    v.chart:Set(m.lines[1], m.lines[2], M.TSMRefs(m.tsm), o and o.lines[1], o and o.lines[2], o and L[o.key])
+    -- P2B.1: the listed quantity series (from the item's own fine history) goes to the chart's qty strip, with the range average
+    local vol = {}
+    for _, x in ipairs(m.fine or {}) do if num(x[4]) and x[4] > 0 then vol[#vol + 1] = { x[1], x[4] } end end
+    v.chart:Set(m.lines[1], m.lines[2], M.TSMRefs(m.tsm), o and o.lines[1], o and o.lines[2], o and L[o.key], vol, not m.dropped and M.RangeAvg(m.id, m.key) or nil)
+    if v.supply then v.supply:SetText(M.SupplyLine(M.Supply(vol)) or "") end
     v.search:SetEnabled(env.ahOpen and true or false)
     v.search.tip = not env.ahOpen and L["Open the auction house to search"] or L["Searches the auction house for this item"]
     v.note:SetText((not v.hint and arb) or (m.tsm and L["Pricing data from TradeSkillMaster"]) or "") -- compact: the arbitrage line here
@@ -1651,21 +1709,25 @@ local function panel(parent, w, chartH, extra)
         p.grid[r] = row
     end
     local ph = part(Th.Heading(p, L["Price history"], 11)); ph:SetPoint("TOPLEFT", 0, -92 - extra)
+    -- P2B.1: the supply summary line under the heading, always visible (now / avg / low / peak listed qty)
+    p.supply = part(text(QTYC)); p.supply:SetPoint("TOPLEFT", 0, -105 - extra)
     -- the legend on its own row under the heading (owner 2026-12-12: beside it, the gold square sat on the heading's last letter)
-    local sq1 = part(Th.Fill(p, GOLD)); sq1:SetSize(7, 7); sq1:SetPoint("TOPLEFT", 1, -109 - extra)
+    local sq1 = part(Th.Fill(p, GOLD)); sq1:SetSize(7, 7); sq1:SetPoint("TOPLEFT", 1, -118 - extra)
     local mvT = part(text(Th.C.muted)); mvT:SetText(L["Market value"]); mvT:SetPoint("LEFT", sq1, "RIGHT", 4, 0)
     local sq2 = part(Th.Fill(p, BLUE)); sq2:SetSize(7, 7); sq2:SetPoint("LEFT", mvT, "RIGHT", 10, 0)
     local lowT = part(text(Th.C.muted)); lowT:SetText(L["Lowest buyout"]); lowT:SetPoint("LEFT", sq2, "RIGHT", 4, 0)
+    p.qtySw = part(Th.Fill(p, QTYC)); p.qtySw:SetSize(7, 7); p.qtySw:SetPoint("LEFT", lowT, "RIGHT", 10, 0)
+    local qtyT = part(text(Th.C.muted)); qtyT:SetText(L["Listed qty"]); qtyT:SetPoint("LEFT", p.qtySw, "RIGHT", 4, 0)
     p.ranges = {} -- 24h | 7d | ... | All on their own row under the legend; the chosen one gold
     for i, r in ipairs(M.RANGES) do
         local days = r[1]
         local b = part(Th.Button(p, L[r[2]], 32, function() M.SetChartRange(days) end, false, 14))
-        b:SetPoint("TOPLEFT", (i - 1) * 34, -122 - extra)
+        b:SetPoint("TOPLEFT", (i - 1) * 34, -131 - extra)
         b.days, b.label = days, r[2]; p.ranges[#p.ranges + 1] = b
     end
-    part(divider(-118 - extra))
-    p.chart = part(M.PriceChart(p, w, chartH, false)); p.chart:SetPoint("TOPLEFT", 0, -138 - extra)
-    p.empty = text(Th.C.muted); p.empty:SetPoint("TOPLEFT", 8, -146 - extra); p.empty:SetWordWrap(true) -- over the empty chart
+    part(divider(-127 - extra))
+    p.chart = part(M.PriceChart(p, w, chartH, false)); p.chart:SetPoint("TOPLEFT", 0, -147 - extra)
+    p.empty = text(Th.C.muted); p.empty:SetPoint("TOPLEFT", 8, -155 - extra); p.empty:SetWordWrap(true) -- over the empty chart
     function p.Resize(nw, nh)
         w, chartH = nw, nh
         p:SetSize(w, PANEL_FIX + extra + chartH)
@@ -1688,7 +1750,7 @@ local function panel(parent, w, chartH, extra)
     -- the title in the width the old-scan tag leaves; the short title when the full one does not fit
     function p.FitTitle()
         local key, at = p.key, p.at
-        if not key then return end
+        if type(key) ~= "string" then return end -- not set yet; test frames answer any unread field with a function
         local full, old = M.AHTitle(key), at and M.OldTag(at)
         p.old:SetText(old and (M.AMBER .. string.format(L["Old scan (%s)"], old) .. "|r") or "")
         local room = (p.w or w) - (old and (tonumber(pc(p.old.GetStringWidth, p.old)) or 70) + 8 or 0)
@@ -1707,6 +1769,7 @@ local function panel(parent, w, chartH, extra)
         if noScan or m.empty then -- the same skeleton: dashes in the grid, the empty chart frame, the reason over it
             local rows = M.Grid({}, p.compact)
             for r, cells in ipairs(p.grid) do local g = rows[r]; for k = 1, 4 do cells[k]:SetText(g and (k % 2 == 0 and "-" or g[k]) or ""); if k % 2 == 0 then cells[k].hover.tip = nil end end end
+            p.supply:SetText("")
             p.chart:Set({}, {})
             p.empty:SetText(noScan or m.empty); p.empty:Show()
             return
@@ -1722,6 +1785,7 @@ local function panel(parent, w, chartH, extra)
         end
         local vol = {}
         for _, x in ipairs(m.fine or {}) do if num(x[4]) and x[4] > 0 then vol[#vol + 1] = { x[1], x[4] } end end
+        p.supply:SetText(M.SupplyLine(M.Supply(vol)) or "") -- P2B.1: Listed: now · avg · low · peak, always visible
         local cur = M.ChartRange()
         for _, b in ipairs(p.ranges) do b:SetText((b.days == cur and "|cffF0B938" or "|cff9AA0AD") .. L[b.label] .. "|r") end
         p.chart:Set(m.lines[1], m.lines[2], M.TSMRefs(m.tsm), nil, nil, nil, vol, not m.dropped and M.RangeAvg(m.id, m.key) or nil) -- RMT points dropped: the line's own average

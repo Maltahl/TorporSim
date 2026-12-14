@@ -246,6 +246,7 @@ local function pinFrame(canvas, i)
     f:SetScript("OnClick", function(self)
         local p, C = self.p, _G.C_Map
         if not (p and p.dest) or inCombat() then return end -- open-map is protected in combat
+        if p.kind == "flight" and ML.FMClick(p) and ML.Preview() then return end -- P3A.3: 2-click route preview
         if ns.Pad and ns.Pad.StandDown("world map") then return end -- F218: gamepad style: C_Map.OpenWorldMap from addon code taints the pad bindings
         local m = mapOf(p.dest)
         if m and C and type(C.OpenWorldMap) == "function" then pc(C.OpenWorldMap, m) end
@@ -253,6 +254,24 @@ local function pinFrame(canvas, i)
     pool[i] = f
     return f
 end
+-- the canvas our layers draw on (same one the town pins use), so other modules (live ships) can join in
+function ML.Canvas()
+    local WM = ns.MapHost and ns.MapHost() or _G.WorldMapFrame
+    return canvasOf(WM)
+end
+-- P3A.3: 2-click Flight Master route preview: click one flight pin, then another; a third click clears
+function ML.Preview() return ML.fmPrev end
+function ML.FMClick(p)
+    if type(p) ~= "table" or p.kind ~= "flight" then return ML.fmPrev end
+    if ML.fmFrom then
+        if ML.fmPrev then ML.fmFrom, ML.fmPrev = nil, nil
+        else ML.fmPrev = { a = ML.fmFrom, b = p }; ML.fmFrom = nil end
+    elseif ML.fmPrev then ML.fmPrev = nil -- a click with a preview showing clears it and selects nothing
+    else ML.fmFrom = p end
+    return ML.fmPrev
+end
+local prevLine
+
 -- draw the pins of the shown map (frames reused; service pins take no clicks, docks do)
 function ML.Draw()
     local WM = ns.MapHost and ns.MapHost() or _G.WorldMapFrame -- F308: our map window while it is open
@@ -276,6 +295,18 @@ function ML.Draw()
         f:Show()
     end
     for i = n + 1, #pool do pool[i]:Hide() end
+    -- P3A.3: the flight route preview line, then the live ship pins (Ships.lua draws on our canvas)
+    local pv = ML.fmPrev
+    if pv and canvas then
+        local f = prevLine
+        if f and f:GetParent() ~= canvas then f:SetParent(canvas); f:SetFrameLevel((canvas:GetFrameLevel() or 1) + 16) end
+        if not f then f = canvas:CreateLine(nil, "OVERLAY"); prevLine = f end
+        f:SetStartPoint("TOPLEFT", canvas, (pv.a.x or 0) / 100 * w, -(pv.a.y or 0) / 100 * h)
+        f:SetEndPoint("TOPLEFT", canvas, (pv.b.x or 0) / 100 * w, -(pv.b.y or 0) / 100 * h)
+        if f.SetThickness then f:SetThickness(2) end
+        f:Show()
+    elseif prevLine then prevLine:Hide() end
+    if ns.Ships and ns.Ships.DrawMap then pc(ns.Ships.DrawMap) end
     return n
 end
 -- asked by map changes; in combat it waits (no protected work from addon refreshes)

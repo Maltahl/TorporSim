@@ -168,6 +168,21 @@ function ML.Export()
     local m = ML.DB()
     return { shop = ML.Items("shop", m.shop), sell = ML.Items("sell", m.sell) }
 end
+-- TorporSimSync.me (the site's playstyle and mount goal ticks, torporsync/src/me.rs): a read-only view, the site owns it.
+-- { at, style, reason, owned = { mount = true, epic = true }, level, money }; nil when the string is missing, garbage or absurd.
+function ML.Me()
+    local s = _G.TorporSimSync
+    local j = type(s) == "table" and type(s.me) == "string" and #s.me <= 8 * 1024 and s.me
+    if not (j and ns.JsonDecode) then return nil end
+    local ok, v = pcall(ns.JsonDecode, j)
+    if not (ok and type(v) == "table") then return nil end
+    local style = str(v.style, 40)
+    if not style then return nil end
+    local owned = {}
+    if type(v.owned) == "table" then for _, g in ipairs(v.owned) do if g == "mount" or g == "epic" then owned[g] = true end end end
+    return { at = int(v.at, 1500000000, 4e9), style = style, reason = str(v.reason, 200), owned = owned,
+        level = int(v.level, 1, 80), money = int(v.money, 0, 2 ^ 31) }
+end
 
 -- at login (and after combat): load TorporSim_Guild (it carries Sync.lua) and take the site's lists
 if _G.CreateFrame then

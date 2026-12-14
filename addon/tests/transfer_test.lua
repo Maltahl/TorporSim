@@ -513,4 +513,28 @@ function T.test_get_mats_drops_a_stale_run()
     assert(X.mats ~= nil and X.mats.at ~= -100, "a new run replaced the stale one")
 end
 
+function T.test_stacks_for_many_for_materials_mail()
+    Mock.reset()
+    local ns = Mock.load("Transfer")
+    local X = ns.Transfer
+    local bags = { { itemID = 2589, stackCount = 6 }, { itemID = 2592, stackCount = 4 }, nil, { itemID = 13444, stackCount = 3 } }
+    ns.BagIDs = function() return { 0 } end
+    _G.C_Container = { GetContainerNumSlots = function(b) return b == 0 and #bags or 0 end,
+        GetContainerItemInfo = function(b, s) return b == 0 and bags[s] or nil end }
+    local st = X.StacksForMany({ { id = 2589, qty = 6 }, { id = 2592, qty = 4 } })
+    assert(st, "exact fits for both specs")
+    local got = {}
+    for _, x in ipairs(st) do got[x.id] = (got[x.id] or 0) + x.count end
+    eq(got[2589], 6); eq(got[2592], 4)
+    eq(X.StacksForMany({ { id = 2589, qty = 7 } }), nil, "short: nil")
+    eq(X.StacksForMany({ { id = 2592, qty = 3 } }), nil, "a bigger stack and no split: nil")
+    eq(X.StacksForMany({ { id = 2589, qty = 6 }, { id = 9999, qty = 1 } }), nil, "no stacks of the other: nil")
+    for i = 1, 12 do bags[#bags + 1] = { itemID = 200 + i, stackCount = 1 } end
+    local many = {}
+    for i = 1, 13 do many[#many + 1] = { id = 200 + i, qty = 1 } end
+    eq(X.StacksForMany(many), nil, "13 attachments: over one mail")
+    many[#many] = nil
+    assert(X.StacksForMany(many), "12 attachments: one mail")
+end
+
 return T

@@ -253,4 +253,21 @@ function T.test_personal_export_carries_the_lists()
     assert(ns.Json.encode(p):find('"lists":{"sell":[],"shop":[{', 1, true), ns.Json.encode(p.lists))
 end
 
+-- 4.21 P5.3e: TorporSimSync.me (the site's playstyle + mount goal ticks, torporsync/src/me.rs) is a read-only view
+local function me_sync(s) _G.TorporSimSync = { syncer = true, me = s } end
+function T.test_me_reads_the_site_view()
+    local ns, ML = load(NOW)
+    me_sync(ns.Json.encode({ at = NOW, style = "hardcore", reason = "28d: +12", owned = { "mount" }, level = 60, money = 5 }))
+    local m = ML.Me()
+    eq(m.style, "hardcore"); eq(m.level, 60); eq(m.money, 5)
+    eq(m.owned.mount, true); eq(m.owned.epic, nil, "an unowned goal tick stays unowned")
+    me_sync(nil); eq(ML.Me(), nil, "no me string")
+    me_sync("not json"); eq(ML.Me(), nil, "garbage")
+    me_sync(ns.Json.encode({ at = NOW, owned = { "mount" } })); eq(ML.Me(), nil, "no style, nothing travels")
+    me_sync(ns.Json.encode({ at = NOW, style = string.rep("x", 60), owned = {} })); eq(ML.Me(), nil, "an absurd style")
+    me_sync(ns.Json.encode({ at = 0, style = "casual", reason = "r", owned = "junk", level = 999, money = -1 }))
+    local b = ML.Me()
+    eq(b.style, "casual"); eq(b.level, nil, "level out of range"); eq(b.money, nil, "money out of range"); eq(b.owned.mount, nil, "owned junk")
+end
+
 return T

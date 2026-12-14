@@ -134,7 +134,9 @@ local ctr = 0
 function C.nonce()
     ctr = ctr + 1
     local t = (_G.time or os.time)()
-    return put32(t % M32) .. put32(ctr % M32) .. put32(math.random(0, M32 - 1))
+    -- PUC lua5.1's math.random casts both bounds to int, so a 2^32 range raises "interval is empty";
+    -- scale the 0-1 draw instead: uniform over [0, 2^32) on PUC, LuaJIT and the client alike.
+    return put32(t % M32) .. put32(ctr % M32) .. put32(math.floor(math.random() * M32))
 end
 
 local function keys(key)

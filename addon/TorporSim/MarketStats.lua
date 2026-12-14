@@ -1,7 +1,7 @@
 -- TorporSim: Market tab > "Stats" (owner 2026-12-09): one item's price history and your own selling, from ns.PriceHistory.
 -- Left: a searchable list of items you scanned, own or sold, each with its price. Right: header (price, Search AH, Profit each when
 -- craftable, Sold a day, You sold this week), the "Price, Hour by Hour" chart (24h .. All, min/max labels, dashed average, the lowest
--- point green, faint listed-qty bars, hover text), then cards: Cheapest Times This Week (heatmap), Your Listings, Sales by Week,
+-- point green, the cyan LISTED QTY strip (owner 4.21), hover text), then cards: Cheapest Times This Week (heatmap), Your Listings, Sales by Week,
 -- Last 90 Days, Listed at Each Scan, Who Else Sells It, Price by Source, How Fast Yours Sell, Last 30 Days by Method, Demand.
 -- Layout pattern after another addon's Stats tab (patterns only, no code or text). Pure parts tested in tests/marketstats_test.lua.
 local _, ns = ...
@@ -24,6 +24,7 @@ local function short(c) local M = ns.Market; return M and M.CoinShort and M.Coin
 local function commas(n) local s = tostring(floor(num(n) or 0)); while true do local k; s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2"); if k == 0 then return s end end end
 S.Commas = commas
 local GREEN, GOLD, MUTED, RED = { 0.30, 0.86, 0.42 }, { 0.94, 0.73, 0.22 }, { 0.6, 0.63, 0.68 }, { 0.86, 0.10, 0.22 }
+local QTYC, QTYCAP = { 0.22, 0.74, 0.97 }, { 0.55, 0.93, 1 } -- listed qty: the cyan strip's bars and 1px bright cap (owner wishlist 4.21)
 
 ---------------------------------------------------------------- pure
 S.RANGES = { { 1, "24h" }, { 7, "7d" }, { 14, "14d" }, { 30, "30d" }, { 60, "60d" }, { 90, "90d" }, { false, "All" } }
@@ -317,7 +318,15 @@ local function priceChart(parent, h)
         for i, p in ipairs(m.pts) do
             local x = X(p.at)
             self.xy[i] = x
-            if m.qmax > 0 and (p.qty or 0) > 0 then self.Box(MUTED, 0.18, x - bw / 2, PADB, bw, p.qty / m.qmax * ph * 0.45) end
+            if m.qmax > 0 and (p.qty or 0) > 0 then
+                local bh = p.qty / m.qmax * ph * 0.45
+                self.Box(QTYC, 0.48, x - bw / 2, PADB, bw, bh) -- LISTED QTY strip: cyan bar (owner wishlist 4.21)
+                self.Box(QTYCAP, 0.95, x - bw / 2, PADB + max(bh, 1) - 1, bw, 1) -- the bar's 1px bright cap
+            end
+        end
+        if m.qmax > 0 then -- the strip's quantity ticks on the left axis: peak and zero
+            self.Label(L["Peak"], PADL - 4, PADB + ph * 0.45 - 7, "BOTTOMRIGHT", QTYC)
+            self.Label("0", PADL - 4, PADB - 13, "BOTTOMRIGHT", QTYC)
         end
         for x = PADL, PADL + pw - 4, 7 do self.Box(MUTED, 0.6, x, Y(m.avg), 4, 1) end -- dashed average
         self.Label(L["avg"] .. " " .. short(m.avg), PADL + pw, Y(m.avg) + 2, "BOTTOMRIGHT")
@@ -444,6 +453,7 @@ function S.Build(parent)
         prev, rb[i] = b, b
     end
     local chart = priceChart(cp, 170); chart:SetPoint("BOTTOMLEFT", 6, 6); chart:SetPoint("BOTTOMRIGHT", -6, 6)
+    f.chart = chart -- P2B.1: exposed so the tests can walk the drawn strip
     -- cards
     local cards = {}
     local function card(key, heading)

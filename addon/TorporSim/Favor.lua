@@ -23,7 +23,18 @@ F.CURRENCY = 3402 -- Merchant's Favor (CurrencyTypes)
 F.BONUS = 0.15 -- Legacy talent Performance Bonus: +15% Favor
 F.FACTIONS = { Alliance = 2586, Horde = 2587 } -- Azeroth Commerce Authority / Durotar Supply and Logistics
 F.GOALS = { { "Friendly", 3000 }, { "Honored", 9000 }, { "Revered", 21000 }, { "Exalted", 42000 } } -- classic absolute reputation
-F.WRIT_TIERS = { { "Journeyman", 75 }, { "Expert", 125 }, { "Artisan", 200 } }
+-- Dec 11-12 hotfix: the Craftsman's Writs are 175 rep / 1g, 225 rep / 2.5g (Lv20) and 300 rep / 6g (Lv35), one time each
+F.WRIT_TIERS = { { "Journeyman", 175, 1 }, { "Expert", 225, 2.5 }, { "Artisan", 300, 6 } }
+F.WRIT_LEVELS = { Expert = 20, Artisan = 35 }
+function F.WritGold(tr)
+    local g = tonumber(tr and tr[3]) or 0
+    local M = ns.Market
+    if M and M.CoinShort then
+        local s = M.CoinShort(math.floor(g * 10000 + 0.5))
+        return (s:gsub("|cff%x+", ""):gsub("|r", ""))
+    end
+    return string.format("%sg", tostring(math.floor(g * 10 + 0.5) / 10))
+end
 
 ---------------------------------------------------------------- Favor (pure)
 -- crates: {{id, favor (per crate), price (crate on the AH), bundle (cost to fill it), stock (in bags/bank), onAH?}}
@@ -1006,7 +1017,7 @@ function F.Build(parent)
         S.rows = rows
         local plans = F.WritPlans(ws, need, done, S.within)
         local lines = { { h = string.format(L["%s with %s"], L[S.rgoal], fname) }, { l = L["Now"], v = tostring(value) }, { l = L["Still to go"], v = tostring(need) } }
-        for _, tr in ipairs(F.WRIT_TIERS) do lines[#lines + 1] = { indent = 8, muted = true, l = string.format(L["%s writs (%d rep)"], L[tr[1]], tr[2]), v = tostring(ceil(need / tr[2])) } end
+        for _, tr in ipairs(F.WRIT_TIERS) do lines[#lines + 1] = { indent = 8, muted = true, l = string.format(L["%s writs (%d rep, %s)"], L[tr[1]], tr[2], F.WritGold(tr)), v = tostring(ceil(need / tr[2])) } end
         lines[#lines + 1] = { h = L["Buying writs and items"] }
         local function pl(label, p) lines[#lines + 1] = { l = label, v = p and string.format("%dd · %s", p.days, short(p.cost)) or "|cff9AA0AD-|r" } end
         if plans then

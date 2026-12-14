@@ -14,9 +14,10 @@ ns.Updates = U
 
 U.DOMAIN = "TSIM-UPD1\n"
 U.MAX_PAYLOAD = 16000   -- chars on the wire (about 11.9 KB of JSON)
-U.KINDS = { news = true, events = true, signups = true, orders = true, challenges = true, data = true, ladder = true, par = true, ack = true, call = true, lfg = true, market = true, wbuff = true }
+U.KINDS = { news = true, events = true, signups = true, orders = true, challenges = true, data = true, ladder = true, par = true, ack = true, call = true, lfg = true, market = true, wbuff = true, rep = true, yearbook = true, loot = true }
 U.NEW418 = { market = true, ladder = true, par = true, call = true, lfg = true } -- not in 4.17's U.KINDS
 U.NEW420 = { wbuff = true } -- F050 world buff types (WorldBuffs.lua): not in 4.19's U.KINDS
+U.NEW421 = { rep = true, yearbook = true, loot = true } -- F101 reputation race + class war (Rep race tab), guild yearbook (Yearbook tab, server/sync.js yearbookOf) and the guild loot council (Rolls.lua tank priority, server/sync.js lootOf): not in 4.20's U.KINDS
 for i = 1, 8 do U.KINDS["mkt" .. i] = true end -- 25 items each, 30 daily medians (server/market.js)
 U.MAX_PENDING, U.CACHE_MAX, U.FWD_MIN, U.FWD_SPAN = 10, 200, 5, 40
 
@@ -214,7 +215,7 @@ function U.OnPeer(sender, peer)
     local best
     local pv = C.vnum(peer.ver) -- a peer before 4.18 cannot store the kinds added then; an unknown version gets everything
     for k, i in pairs(db().items) do
-        if i.raw and (not best or i.ts > best.ts) and not (pv and pv < 4018000 and U.NEW418[k]) and not (pv and pv < 4020000 and U.NEW420[k]) then best = i end
+        if i.raw and (not best or i.ts > best.ts) and not (pv and pv < 4018000 and U.NEW418[k]) and not (pv and pv < 4020000 and U.NEW420[k]) and not (pv and pv < 4021000 and U.NEW421[k]) then best = i end
     end
     if best then U.lastPush = now; C.Send("U", best.raw, { prio = "BULK" }) end
 end
@@ -371,6 +372,9 @@ function U.Challenges(chal)
             end
         end
     end
+    -- the 3x3 guild bingo card (F098) travels with the same update: only a full 9-cell card reaches the page
+    local bg = type(i.d) == "table" and i.d.bingo
+    if type(bg) == "table" and type(bg.cells) == "table" and #bg.cells == 9 then out.bingo = bg end
     return out
 end
 

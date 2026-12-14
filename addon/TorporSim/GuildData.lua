@@ -60,6 +60,16 @@ function GD.Data()
     return g
 end
 function GD.Meta() local d = GD.Data(); return d and d.meta end
+-- 4.21 P1.3: the floors table for the map consumers — the guild's (TorporSim_Guild Floors.lua, full floors + boss pins + routes) when
+-- installed, otherwise the public fallback ns.Floors (TorporSim_Data carries a compact floor/boss coordinate table), so floor maps and
+-- boss pins render on public installs too. nil when neither is there. ns.Floors goes through TorporSim/Data.lua's lazy accessor.
+function GD.Floors()
+    local d = GD.Data()
+    local f = d and type(d.floors) == "table" and d.floors
+    if f then return f end
+    local g = ns.Floors
+    return type(g) == "table" and g or nil
+end
 
 ---------------------------------------------------------------- F371 aura groups (Auras.lua: wago.tools DB2, secondary to the client's aura tokens)
 -- G.auras = { cats = {"stun", ...}, f = {[spellID] = bits, bit i-1 = cats[i]}, n = {[spellID] = name} }. Without the pack every answer is "unknown",
@@ -650,6 +660,33 @@ GD.ACH_HINT = { Levelling = "Character levels", Dungeons = "5-man bosses and ful
     Raids = "Raid bosses and clears", PvP = "Battlegrounds and honor", Reputation = "Faction standings", ["Road to 100%"] = "Zones and quests done",
     Statistics = "Lifetime counters", ["Guild life"] = "Things we do together", Account = "Across all your characters", Meta = "Earn other achievements" }
 
+-- F098 guild bingo: the server sends the 9-cell card with the guild's summed progress; the 8 lines (3 rows, 3 cols, 2 diagonals) are recomputed here
+local BINGO_LINES = { { 0, 1, 2 }, { 3, 4, 5 }, { 6, 7, 8 }, { 0, 3, 6 }, { 1, 4, 7 }, { 2, 5, 8 }, { 0, 4, 8 }, { 2, 4, 6 } }
+function GD.BingoLines(cells)
+    local n = 0
+    for _, l in ipairs(BINGO_LINES) do
+        if cells[l[1] + 1].done and cells[l[2] + 1].done and cells[l[3] + 1].done then n = n + 1 end
+    end
+    return n
+end
+-- the card as challenges-page rows: one section heading with the summary, then the nine cells in row-major order
+function GD.BingoRows(b, sync)
+    if type(b) ~= "table" or type(b.cells) ~= "table" or #b.cells ~= 9 then return nil end
+    local done = 0
+    for _, c in ipairs(b.cells) do if c.done then done = done + 1 end end
+    local rows = { { k = "sec", name = "Guild bingo" .. (b.key and (" \194\183 " .. tostring(b.key)) or ""),
+        sub = string.format("%d/9 cells \194\183 %d/8 lines%s", done, GD.BingoLines(b.cells), b.bingo and " \194\183 Bingo!" or (b.full and " \194\183 Full card!" or "")) } }
+    for _, c in ipairs(b.cells) do
+        local have, need = tonumber(c.have) or 0, tonumber(c.need) or 0
+        local isDone = c.done and true or false
+        rows[#rows + 1] = { k = "chal", name = tostring(c.name or c.id or "?"), sub = c.desc, val = string.format("%d/%d", min(have, need), need),
+            done = isDone, have = have, need = need, state = isDone and "done" or (have > 0 and "active" or "new"), tier = "Guild", bingo = true,
+            icon = GD.ChalIcon({ type = "bingo" }), sync = sync,
+            tip = { tostring(c.name or c.id), c.desc, "Guild total - the same card for everyone" } }
+    end
+    return rows
+end
+
 function GD.ChallengeModel(d, kind, t, cur, base)
     local C = ns.Updates and ns.Updates.Challenges and ns.Updates.Challenges(d.chal) or d.chal or {}
     local no = kind == "month" and GD.MonthNo(t) or GD.WeekNo(t)
@@ -681,7 +718,10 @@ function GD.ChallengeModel(d, kind, t, cur, base)
         end
     end
     local label = kind == "month" and "This month" or "This week"
-    return { head = string.format("%s \194\183 resets in %s", label, GD.Dur(reset - t)), rows = GD.ChalGroup(cards), btns = btns, period = kind,
+    local rows = GD.ChalGroup(cards)
+    local bg = GD.BingoRows(C.bingo, sync) -- the guild's 3x3 card leads the page when the server sent it
+    if bg then for i = #bg, 1, -1 do table.insert(rows, 1, bg[i]) end end
+    return { head = string.format("%s \194\183 resets in %s", label, GD.Dur(reset - t)), rows = rows, btns = btns, period = kind,
         sum = string.format("%d of %d done", done, #cards) .. (site > 0 and string.format(" \194\183 %d update from the site", site) or "") }
 end
 
@@ -944,6 +984,104 @@ function GD.CalendarModel(d, t, cal)
     return { head = head, grid = g, rows = rows, site = srows }
 end
 
+-- F101 reputation race + class war (Rep race tab): the signed "rep" update (server/sync.js repOf -> rep-race.js) carries flat
+-- standing rows "who:tier:value:max:standing" per faction, because cut() drops objects 4 levels deep. Same standing names as the
+-- site (site/guild/rep-race.js STAND). Only opt-in characters ever reach the server, guild members by name.
+local REP_STAND = { "Hated", "Hostile", "Unfriendly", "Neutral", "Friendly", "Honored", "Revered", "Exalted" }
+function GD.RepRaceModel(d)
+    local U, sync = ns.Updates, nil
+    local last = U and U.Newest and U.Newest() or 0
+    if last > 0 then sync = (_G.date or os.date)("%d %b %H:%M", last) end
+    local r = type(d) == "table" and d or nil
+    local race = r and type(r.race) == "table" and r.race or nil
+    local cw = r and type(r.classWar) == "table" and r.classWar or nil
+    if not race and not cw then return { head = "Reputation race: no opt-in progress synced yet - export your guild progress from aggro.torpor.dk", rows = {}, btns = {}, sum = "" } end
+    local rows = { { k = "sec", name = "Reputation race",
+        sub = string.format("%d contributors \194\183 floor %d", tonumber(r.contributors) or 0, tonumber(r.min) or 5) } }
+    for _, f in ipairs(race or {}) do
+        if type(f) == "table" and type(f.e) == "table" then
+            rows[#rows + 1] = { k = "sec", name = tostring(f.faction or "?"), sub = string.format("%d standings", #f.e) }
+            for _, s in ipairs(f.e) do
+                local who, tier, value, max, standing = tostring(s):match("^([^:]*):(%d+):(%d+):(%d+):(.*)$")
+                if who and #who > 0 then
+                    local t = min(7, tonumber(tier) or 0)
+                    local have, need = tonumber(value) or 0, tonumber(max) or 0
+                    local isDone = t >= 7
+                    rows[#rows + 1] = { k = "chal", name = who, sub = (standing ~= "" and standing or REP_STAND[t + 1]),
+                        val = string.format("%d/%d", min(have, need), need), done = isDone, have = have, need = need, guild = true,
+                        state = isDone and "done" or (have > 0 and "active" or "new"), tier = "Guild",
+                        icon = GD.ChalIcon({ type = "reputation" }), sync = sync,
+                        tip = { who, tostring(f.faction or "?"), "Opt-in guild reputation - the same board for everyone" } }
+                end
+            end
+        end
+    end
+    if cw and #cw > 0 then
+        rows[#rows + 1] = { k = "sec", name = "Class war", sub = string.format("%d classes with 2+ contributors", #cw) }
+        for _, c in ipairs(cw) do
+            if type(c) == "table" then
+                local mem, ex = tonumber(c.members) or 0, tonumber(c.exalted) or 0
+                local name = tostring(c.class or "?")
+                name = name:gsub("^%l", string.upper)
+                rows[#rows + 1] = { k = "chal", name = name, sub = string.format("%d members \194\183 %d exalted \194\183 %d standings", mem, ex, tonumber(c.factions) or 0),
+                    val = string.format("%d/%d", min(ex, mem), mem), done = mem > 0 and ex >= mem, have = ex, need = mem, guild = true,
+                    state = (mem > 0 and ex >= mem) and "done" or (ex > 0 and "active" or "new"), tier = "Guild",
+                    icon = GD.ChalIcon({ type = "reputation" }), sync = sync,
+                    tip = { name, "Class war: exalted standings per class, 2+ contributors only" } }
+            end
+        end
+    end
+    return { head = "Reputation race (F101 parity with the site)", rows = rows, btns = {},
+        sum = string.format("%d contributors", tonumber(r.contributors) or 0) }
+end
+
+-- F101 guild yearbook (Yearbook tab): the signed "yearbook" update (server/sync.js yearbookOf -> yearbook.js) carries the milestones
+-- kept beyond the 30-day TTL, newest first. One section per milestone kind; the co-killer list of a first kill travels as the card's sub.
+local YB_SEC = { level60 = "Level 60", firstkill = "First kills", raidclear = "Raid clears", loot = "Loot awards" }
+local YB_ORDER = { "level60", "firstkill", "raidclear", "loot" }
+local YB_ICON = { level60 = "INV_Misc_Book_09", firstkill = "INV_Misc_Head_Dragon_01", raidclear = "INV_Misc_Head_Dragon_01", loot = "INV_Misc_Coin_01" }
+function GD.YearbookModel(d)
+    local U, sync = ns.Updates, nil
+    local last = U and U.Newest and U.Newest() or 0
+    if last > 0 then sync = (_G.date or os.date)("%d %b %H:%M", last) end
+    -- only well-formed rows of a known kind, in the server's newest-first order; unknown kinds never render
+    local kept, n = {}, 0
+    for _, r in ipairs(type(d) == "table" and type(d.rows) == "table" and d.rows or {}) do
+        if type(r) == "table" and YB_SEC[r.kind] then kept[#kept + 1] = r; n = n + 1 end
+    end
+    if n == 0 then return { head = "Yearbook: no milestones synced yet - the guild's kept records (level 60, first kills, raid clears, loot awards) appear here", rows = {}, btns = {}, sum = "" } end
+    local out = { { k = "sec", name = "Yearbook", sub = string.format("%d milestones", n) } }
+    for _, kind in ipairs(YB_ORDER) do
+        local cnt = 0
+        for _, r in ipairs(kept) do if r.kind == kind then cnt = cnt + 1 end end
+        if cnt > 0 then
+            out[#out + 1] = { k = "sec", name = YB_SEC[kind], sub = string.format("%d kept", cnt) }
+            for _, r in ipairs(kept) do
+                if r.kind == kind then
+                    local at = tonumber(r.at) or 0
+                    local date = at > 0 and (_G.date or os.date)("%d %b %Y", at) or ""
+                    local who = tostring(r.name or "")
+                    local name, sub, val
+                    if kind == "level60" then
+                        name, sub, val = (who ~= "" and who or tostring(r.detail or "?")), date, "Lv 60"
+                    elseif kind == "firstkill" then
+                        name, sub = tostring(r.detail or "?"), (who ~= "" and who or "First kill")
+                    elseif kind == "raidclear" then
+                        name, sub = tostring(r.detail or "?"), "Full clear"
+                    else
+                        local itemId = tostring(r.detail or ""):match("^(%d+)")
+                        name, sub = itemId and ("Item #" .. itemId) or tostring(r.detail or "?"), (who ~= "" and who or "Loot award")
+                    end
+                    out[#out + 1] = { k = "chal", name = name, sub = sub, val = val, done = true, have = 1, need = 1, guild = true,
+                        state = "done", tier = "Guild", icon = YB_ICON[kind], sync = sync,
+                        tip = { name, sub, "Guild record kept beyond the 30-day purge - aggro.torpor.dk yearbook" } }
+                end
+            end
+        end
+    end
+    return { head = "Yearbook", rows = out, btns = {}, sum = string.format("%d milestones", n) }
+end
+
 -- model of one page; nil + GD.INSTALL when the data addon is missing
 function GD.Model(key, t)
     local d = GD.Data()
@@ -963,6 +1101,12 @@ function GD.Model(key, t)
         if key == "achievements" then return GD.AchModel(d, cur) end
         return GD.ChallengeModel(d, GD.state.period, t, cur, chardb().base)
     elseif key == "calendar" then return GD.CalendarModel(d, t, type(_G.TorporSimDB) == "table" and _G.TorporSimDB.calendar)
+    elseif key == "repace" then
+        local u = ns.Updates and ns.Updates.Get and ns.Updates.Get("rep")
+        return GD.RepRaceModel(u and u.d)
+    elseif key == "ybook" then
+        local u = ns.Updates and ns.Updates.Get and ns.Updates.Get("yearbook")
+        return GD.YearbookModel(u and u.d)
     end
     return absent()
 end

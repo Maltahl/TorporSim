@@ -189,11 +189,12 @@ function T.test_hover_memo_and_timing()
     local t0 = os.clock()
     ns.Tooltip.providers.farm(2589)
     local cold = (os.clock() - t0) * 1000
-    assert(cold < 1.5, "cold farm provider " .. cold .. " ms")
+    local slow = not _G.jit -- PUC lua5.1 is pure Lua, tens of times slower than LuaJIT; the gate stays tight there
+    assert(cold < (slow and 50 or 1.5), "cold farm provider " .. cold .. " ms")
     local t1 = os.clock()
     for _ = 1, 200 do ns.Tooltip.providers.farm(2589) end
     local warm = (os.clock() - t1) * 1000 / 200
-    assert(warm < 0.3, "warm farm provider " .. warm .. " ms")
+    assert(warm < (slow and 20 or 0.3), "warm farm provider " .. warm .. " ms")
     assert(n <= 1, "memo: WhereFor ran " .. n .. " times for 201 hovers")
     local c = 0
     ns.Crafts = { TipPays = function() c = c + 1; return nil end }

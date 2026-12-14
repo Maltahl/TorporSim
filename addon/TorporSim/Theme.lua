@@ -332,6 +332,18 @@ function T.HeaderAccent(t, nights, reduce)
             end
         end
     end
+    -- the 42-holiday asset pack (4.21) is more specific than a season window: its exact-day rule wins when present
+    local ht = ns.HolidayThemes
+    if ht and type(ht.at) == "function" then
+        local id = ht.at(t)
+        local th = id and ht.themes[id]
+        if th and th.accent then
+            for _, e in ipairs(ht.list or {}) do
+                if e.id == id then return { key = id, label = e.name, c = th.accent, pulse = false } end
+            end
+            return { key = id, label = id, c = th.accent, pulse = false }
+        end
+    end
     local s = T.Season(t)
     if s then return { key = s.key, label = s.label, c = s.c, pulse = false } end
     return nil
@@ -588,7 +600,7 @@ function T.Unconfirmed(s, verified)
 end
 
 -- F133 source-confidence pill (ASCII, no check mark: the font lacks it): where an answer comes from; "" for anything unknown, never echoed
-local CONF = { verified = { "green", "Verified" }, guild = { "gold", "Guild measured" }, ai = { "muted", "AI" } }
+local CONF = { verified = { "green", "Verified 1.60.1" }, guild = { "gold", "Guild Measured" }, ai = { "muted", "AI Free-Form" } }
 function T.Confidence(kind)
     local c = type(kind) == "string" and CONF[kind]
     return c and T.Hex(c[1], "[" .. c[2] .. "]") or ""

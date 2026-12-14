@@ -183,6 +183,33 @@ function BA.Plan(budget, o)
         bags = nb, bankBuys = best.k, bankCost = best.bankCost, lines = lines, owned = owned }
 end
 
+-- Buffed Bag Slot ROI: copper per slot for every way of gaining a storage slot, cheapest first. No new numbers:
+-- bag prices come from BA.BAGS (vendor/AH/craft via source()), bank slots from BA.BANK_COSTS.
+-- o: price(id) (AH copper), tailor (craft bags yourself), ownedBank (bank bag slots already owned).
+-- rows = { { name, slots, cost, where, perSlot, kind } } sorted by perSlot, then cost, then name.
+function BA.Roi(o)
+    o = o or {}
+    local out = {}
+    for _, b in ipairs(BA.BAGS) do
+        local c, where = source(b, o)
+        if c and c > 0 then
+            out[#out + 1] = { name = b.name, slots = b.slots, cost = c, where = where, perSlot = floor(c / b.slots + 0.5), kind = "bag" }
+        end
+    end
+    local owned = max(0, floor(num(o.ownedBank) or 0))
+    local left = #BA.BANK_COSTS - owned
+    for i = owned + 1, #BA.BANK_COSTS do
+        local c = BA.BANK_COSTS[i]
+        out[#out + 1] = { name = ("bank slot %d of %d"):format(i - owned, left), slots = 1, cost = c, where = "bank", perSlot = c, kind = "bank" }
+    end
+    table.sort(out, function(a, b)
+        if a.perSlot ~= b.perSlot then return a.perSlot < b.perSlot end
+        if a.cost ~= b.cost then return a.cost < b.cost end
+        return tostring(a.name) < tostring(b.name)
+    end)
+    return out
+end
+
 local function bagById(id) for _, b in ipairs(BA.BAGS) do if b.id == id then return b end end end
 
 -- craft-cheaper hint for bought lines whose bag a tailor can make for less: { id, name, qty, buy, craft, save, spell, prof }
@@ -406,6 +433,9 @@ if TL then
             local i = floor(a.stop)
             return { label = L["Pin"] .. " " .. tostring(r.stops[i].kind) .. " " .. tostring(r.town), click = function() BA.PinStop(r, i) end }
         end })
+    TL.Register("bankalt.roi", { kind = "read", desc = "Bag slot ROI: every way of gaining a storage slot (bag vendor/AH/craft, bank slot), copper per slot cheapest first",
+        args = {}, returns = "{ caveat, rows = { { name, slots, cost, where, perSlot, kind } } }",
+        run = function() return { caveat = CAVEAT, rows = BA.Roi({ price = BA.Price() }) } end })
 end
 
 ---------------------------------------------------------------- the Market tab "Bank alt" (one tab, no window)

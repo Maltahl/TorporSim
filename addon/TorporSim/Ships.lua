@@ -584,4 +584,129 @@ if Tools and Tools.Register then
         run = function() return { dropped = S.ForgetClicks() } end })
 end
 
+---------------------------------------------------------------- P3A.3: live ships on the unified map
+-- Every route loops on the server clock, so ONE phase serves every player of the realm: where each
+-- ship is right now (docked or interpolated between its stops), when it next departs, one clickable
+-- pin per live ship on our map canvas and a dock-to-dock jump on click.
+local shipPool = {}
+
+-- the leg of a route containing `phase`: docked at a stop, or underway between two stops
+local function legOf(r, phase)
+    local stops = {}
+    for _, s in ipairs(r.stops or {}) do stops[#stops + 1] = s end
+    if #stops < 2 then return nil end
+    table.sort(stops, function(a, b) return (a.arr or 0) < (b.arr or 0) end)
+    local n, period = #stops, num(r.period) or 0
+    for i = 1, n do
+        local a, b = stops[i], stops[(i % n) + 1]
+        local arrAt = (i < n) and b.arr or (b.arr + period)
+        if phase >= a.arr and phase <= a.dep then
+            return { state = "docked", from = a, x = a.x, y = a.y, map = a.map, depIn = a.dep - phase }
+        elseif phase > a.dep and phase < arrAt then
+            local u = (phase - a.dep) / math.max(0.001, arrAt - a.dep)
+            return { state = "underway", from = a, x = a.x + (b.x - a.x) * u, y = a.y + (b.y - a.y) * u, map = a.map,
+                depIn = (arrAt - phase) + (b.dep - b.arr) } -- arrival + the dwell at the far dock
+        end
+    end
+    return nil
+end
+
+-- { id, name, kind, map, x, y, state = "docked"|"underway", dock = the dock it leaves, depIn } per live ship
+function S.Live(t)
+    t = tonumber(t) or now()
+    local out = {}
+    for id, r in pairs((data and data.routes) or {}) do
+        local period = num(r.period)
+        if period and period > 0 and r.stops and #r.stops >= 2 then
+            local leg = legOf(r, t % period)
+            if leg then
+                out[#out + 1] = { id = id, name = r.name, kind = r.kind, map = leg.map, x = leg.x, y = leg.y,
+                    state = leg.state, dock = leg.from.dock, depIn = math.max(0, leg.depIn) }
+            end
+        end
+    end
+    table.sort(out, function(a, b) return tostring(a.id) < tostring(b.id) end)
+    return out
+end
+
+function S.ShipTip(l)
+    if type(l) ~= "table" or not l.name then return nil end
+    local when = fmt(l.depIn or 0)
+    if l.state == "docked" then return string.format("%s · departs in %s", l.name, when) end
+    return string.format("%s · underway · next departure in %s", l.name, when)
+end
+
+-- world yards -> 0..1 of a map; nil when the point falls outside that map's rect
+local function worldFrac(map, x, y)
+    local C = _G.C_Map
+    if not (C and type(C.GetMapPosFromWorldPos) == "function" and _G.CreateVector2D) then return nil end
+    local ret = { pcall(C.GetMapPosFromWorldPos, map, _G.CreateVector2D(x, y), 1) }
+    if not ret[1] then return nil end
+    local p -- the point comes back in a table at some position; the leading values are status/units
+    for i = 2, #ret do if type(ret[i]) == "table" then p = ret[i]; break end end
+    local fx, fy = p and num(p.x), p and num(p.y)
+    if fx and fy and fx >= -0.05 and fx <= 1.05 and fy >= -0.05 and fy <= 1.05 then return fx, fy end
+    return nil
+end
+
+-- one clickable pin per live ship on the currently shown map; returns how many are shown
+function S.DrawMap(t)
+    local M = ns.Map
+    local WM = ns.MapHost and ns.MapHost()
+    local canvas = M and M.Canvas and M.Canvas() -- our own window while it is open
+    if not canvas and ns.MapLayer and ns.MapLayer.Canvas then canvas = ns.MapLayer.Canvas() end -- else the layer canvas
+    if not (WM and canvas and M.State) then return 0 end
+    local cur = M.State().map
+    local live = S.Live(t)
+    local n = 0
+    for i, l in ipairs(live) do
+        local f = shipPool[i]
+        if f and f:GetParent() ~= canvas then f:SetParent(canvas); f:SetFrameLevel((canvas:GetFrameLevel() or 1) + 40) end
+        if not f then
+            f = _G.CreateFrame("Button", nil, canvas)
+            f:SetFrameLevel((canvas:GetFrameLevel() or 1) + 40)
+            f.t = f:CreateTexture(nil, "OVERLAY"); f.t:SetAllPoints()
+            f:SetScript("OnEnter", function(self)
+                local G = _G.GameTooltip
+                if not G then return end
+                pc(G.SetOwner, G, self, "ANCHOR_RIGHT")
+                pc(G.SetText, G, S.ShipTip(self.shipTag) or "")
+                pc(G.Show, G)
+            end)
+            f:SetScript("OnLeave", function() local G = _G.GameTooltip; if G then pc(G.Hide, G) end end)
+            f:SetScript("OnClick", function(self) S.PinClick(self.shipTag) end)
+            shipPool[i] = f
+        end
+        f.shipTag = l
+        local fx, fy = worldFrac(l.map, l.x, l.y)
+        if not (fx and fy) then
+            f:Hide()
+        else
+            f:Show()
+            local cw = canvas:GetWidth() or 0
+            local ch = canvas:GetHeight() or 0
+            f:SetWidth(10); f:SetHeight(10)
+            f:ClearAllPoints()
+            f:SetPoint("CENTER", canvas, "TOPLEFT", fx * cw, -fy * ch)
+            if f.t.SetColorTexture then f.t:SetColorTexture(0.2, 0.8, 1, 0.9) end
+            n = n + 1
+        end
+    end
+    for i = #live + 1, #shipPool do shipPool[i]:Hide() end
+    return n
+end
+
+-- click a ship pin: jump the map to the dock it sails to next (dock-to-dock)
+function S.PinClick(l, t)
+    if type(l) ~= "table" then return false end
+    local r = data and data.routes and data.routes[l.id]
+    local M = ns.Map
+    if not (r and M and M.Focus) then return false end
+    local to
+    for _, s in ipairs(r.stops or {}) do if s.dock ~= l.dock then to = s; break end end
+    if not to then return false end
+    local fx, fy = worldFrac(to.map, to.x, to.y)
+    return (M.Focus(to.map, fx or 0.5, fy or 0.5) and true) or false
+end
+
 return S

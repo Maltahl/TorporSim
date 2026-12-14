@@ -19,7 +19,7 @@ local function setup(o)
     local data = { inst = { { n = "The Deadmines", q = { { id = 1, n = "Red Silk Bandanas", lv = 14 }, { id = 2, n = "Collecting Memories", lv = 15 },
         { id = 3, n = "Mage Only", cls = { "MAGE" } } } }, { n = "Wailing Caverns", q = {} } },
         floors = { ["deadmines"] = { f = { { n = "Floor 1" } }, r = { { n = "Full clear", s = { { k = "boss", t = "a" }, { k = "boss", t = "b" }, { k = "quest", t = "c" } } } } } } }
-    ns.GD = { Data = function() return data end, Instances = function(d) return d.inst end, Faction = function() return "Alliance" end }
+    ns.GD = { Data = function() return data end, Floors = function() return data.floors end, Instances = function(d) return d.inst end, Faction = function() return "Alliance" end }
     ns.Journal = ns.Journal or {}
     ns.Journal.NameKeys = function(n) n = tostring(n):lower():gsub("^the ", ""); return { n } end
     ns.Journal.QuestStatus = function(id) return id == 1 and "log" or "todo" end

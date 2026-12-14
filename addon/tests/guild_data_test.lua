@@ -462,7 +462,7 @@ function T.test_tabs_registered_and_counted()
     assert(loadfile(Mock.addon_dir .. "/GuildTabs.lua"))("TorporSim", ns)
     local keys = {}
     for _, a in ipairs(added) do keys[#keys + 1] = a[1] end
-    assert(table.concat(keys, ",") == "gdungeons,gtalents,glevel,gchallenges,gachievements,gcalendar", table.concat(keys, ","))
+    assert(table.concat(keys, ",") == "gdungeons,gtalents,glevel,gchallenges,gachievements,gcalendar,grepace,gybook", table.concat(keys, ","))
     assert(added[1][3]() == "2", "dungeon count in the page list")
     assert(added[2][3]() == nil)
     _G.TorporSimGuildData = nil; ns.GD.loadFailed = false
@@ -504,7 +504,7 @@ function T.test_pages_build_and_refresh_on_fake_frames()
         Th.Text = function() return frame() end; Th.Button = function() return frame() end; Th.Row = function() local r = frame(); r.icon, r.name, r.sub, r.val, r.bg = frame(), frame(), frame(), frame(), frame(); return r end
         Th.SetColor = function() end; Th.QualityColor = function() return { 1, 1, 1 } end
         assert(loadfile(Mock.addon_dir .. "/GuildTabs.lua"))("TorporSim", ns)
-        assert(#builds == 6)
+        assert(#builds == 8)
         for _, b in ipairs(builds) do b[2](frame()); b[3]() end
         for _, l in ipairs(lists) do local _ = "list"
             if present then assert(l.shown == true and (l.n or 0) > 0, "rows drawn " .. tostring(l.shown) .. " " .. tostring(l.n) .. " " .. _) else assert(l.shown == false, "absent: list hidden") end
@@ -876,6 +876,20 @@ function T.test_level_page_folds_in_the_camp_sections()
     assert(GD.Model("level").sectionName == "Camp planner")
     ns.Campfire.state.on = false
     assert(GD.Model("level").sectionName == nil)
+end
+
+-- 4.21 P1.3: GD.Floors() — the guild's floors (TorporSim_Guild Floors.lua) when it is installed, otherwise the public
+-- fallback ns.Floors that TorporSim_Data carries, so floor maps and boss pins render without the guild addon.
+function T.test_gd_floors_falls_back_to_public_data()
+    local ns, GD = setup(nil)
+    assert(GD.Floors() == nil, "no guild addon and no public table: nil")
+    local FB = { Deadmines = { f = { { n = "The Deadmines", u = 291 } }, p = { { "Edwin VanCleef", 1, 0.5, 0.5 } } } }
+    rawset(ns, "Floors", FB) -- what TorporSim/Data.lua's lazy accessor delivers for the Floors key
+    assert(GD.Floors() == FB, "the public table is returned as-is")
+    local ns2, GD2 = setup({ meta = {}, floors = { Stratholme = { f = { { n = "Crusader's Square", u = 317 } } } } })
+    rawset(ns2, "Floors", FB)
+    local g = GD2.Floors()
+    assert(g and g.Stratholme and not g.Deadmines, "guild floors win over the public fallback")
 end
 
 return T

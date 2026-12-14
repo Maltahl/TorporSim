@@ -1776,7 +1776,7 @@ local function drawDetail(c)
     -- tabs
     local rm = c.kind == "raid" and J.RaidMap(c.name, GD.Data() and GD.Data().raids) or nil
     -- every floor (owner: Stratholme showed one): the guild data's floors; inside, the map follows the floor you stand on
-    local dm = c.inst and J.DungeonMap(c.name, GD.Data() and GD.Data().floors) or nil
+    local dm = c.inst and J.DungeonMap(c.name, GD.Floors()) or nil
     local here = dm and J.FloorFor(dm)
     s.floor = s.floor or {}
     local fl, youAt = J.PickFloor(s.floor, c.name, here, dm and J.InInstance(), dm and dm.start) -- youAt: your last known floor (an unknown subzone keeps it)

@@ -140,4 +140,20 @@ function T.test_level_db_waits_for_the_data()
     assert(rec and rec.lvl == 14, "built once the data is there")
 end
 
+-- 4.21 P1.3: the public floor fallback ships in TorporSim_Data: GD.Floors() serves these when TorporSim_Guild is not
+-- installed, so floor maps and boss pins render on public installs. Compact: floor names + uiMapIDs + boss pins, no tiles, no routes.
+function T.test_public_floor_fallback_in_the_data()
+    local ns, st = client()
+    local f = ns.Floors -- the lazy accessor (KEYS) loads TorporSim_Data on first read
+    assert(type(f) == "table", "the fallback table ships in Data.lua")
+    assert(f.Deadmines and f.Deadmines.f and f.Deadmines.f[1].n and f.Deadmines.f[1].u, "Deadmines floor name + uiMapID")
+    assert(f.Deadmines.f[1].t == nil, "no borrowed tiles in the public table")
+    assert(f.Deadmines.p and #f.Deadmines.p > 0, "boss pins ride along")
+    assert(f.Stratholme and f.Stratholme.f, "the Classic dungeons are in (one floor count used to hide them)")
+    assert(#f.Deadmines.f == 2 and f.Deadmines.p[1][2] == 1, "two floors, pins name theirs")
+    for _, bad in ipairs({ "Naxxramas", "Molten Core", "Blackwing Lair", "Zul'Gurub", "Ahn'Qiraj" }) do
+        assert(f[bad] == nil, "excluded raid " .. bad .. " in the fallback")
+    end
+end
+
 return T

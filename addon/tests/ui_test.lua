@@ -168,4 +168,26 @@ function T.test_net_tip_lines_plain_words()
     assert(ns.UI.NetTipLines()[1]:find("nobody online", 1, true))
 end
 
+-- 4.21 P5: "Copy TS1: to Addon" zero-reload paste — Ctrl+K opens the paste box focused (Bindings.xml TORPORSIM_PASTE)
+function T.test_quick_paste_opens_the_import_box_focused_and_empty()
+    local ns = setup()
+    ns.UI.QuickPaste()
+    assert(ns.UI.frame and ns.UI.frame.shown, "the import frame is shown")
+    assert(ns.UI.edit.text == "", "the paste box starts empty")
+    assert(ns.UI.hint.text:find("Ctrl-V", 1, true), tostring(ns.UI.hint.text))
+    assert(ns.UI.hint.text:find("TS1", 1, true), "the hint names the TS1 kind too: " .. tostring(ns.UI.hint.text))
+end
+
+function T.test_paste_key_default_is_set_once_and_survives()
+    local ns = setup()
+    local keys = {}
+    _G.GetBindingKey = function(n) return keys[n] end
+    _G.SetBinding = function(n, k) keys[n] = k end
+    ns.UI.SetPasteKeyDefault()
+    assert(keys.TORPORSIM_PASTE == "CTRL-K", tostring(keys.TORPORSIM_PASTE))
+    keys.TORPORSIM_PASTE = "ALT-K" -- the player re-bound it: a reload must not steal it back
+    ns.UI.SetPasteKeyDefault()
+    assert(keys.TORPORSIM_PASTE == "ALT-K")
+end
+
 return T

@@ -11,6 +11,7 @@ local L = ns.L or setmetatable({}, { __index = function(_, k) return k end })
 local PAGES = {
     { "gdungeons", "Dungeons", "dungeons" }, { "gtalents", "Talents (guild)", "talents" }, { "glevel", "Levelling route", "level" },
     { "gchallenges", "Challenges", "challenges" }, { "gachievements", "Achievements", "achievements" }, { "gcalendar", "Calendar", "calendar" },
+    { "grepace", "Rep race", "repace" }, { "gybook", "Yearbook", "ybook" },
 }
 GT.PAGES = PAGES
 local ROWH = 24
@@ -156,7 +157,8 @@ local function bindCard(c, d)
     c.bar:SetShown(counted); c.prog:SetShown(counted)
     if counted then c.bar:Set(d.have, d.need); c.prog:SetText(string.format("%d/%d", d.have, d.need)); T.SetColor(c.prog, d.done and T.C.green or T.C.text) end
     local note = ""
-    if d.guild then note = counted and "Your part - the guild total is on aggro.torpor.dk" or "Guild total on aggro.torpor.dk" end
+    if d.bingo then note = "Guild total - the same card for everyone" .. (d.sync and (", last sync " .. d.sync) or "")
+    elseif d.guild then note = counted and "Your part - the guild total is on aggro.torpor.dk" or "Guild total on aggro.torpor.dk" end
     if not counted then note = (note ~= "" and note or "Updates from the site") .. (d.sync and (", last sync " .. d.sync) or "") end
     c.note:SetText(note); c.note:SetShown(note ~= "")
     if counted and note ~= "" then c.note:ClearAllPoints(); c.note:SetPoint("BOTTOMLEFT", c.bar, "TOPLEFT", 0, 3); c.note:SetPoint("RIGHT", c, "RIGHT", -8, 0)
@@ -562,7 +564,7 @@ local function build(page)
             tb2(5, 130, function() local j = GD.state.jf; j.resists = ns.Journal.PickNext(j.resists, ns.Journal.RESISTS, false) end)
             tb2(6, 110, function() local j = GD.state.jf; j.bands = ns.Journal.PickNext(j.bands, ns.Journal.BANDS, true) end)
         end
-        if page[3] == "challenges" or page[3] == "achievements" then addCards(v, pane); refreshPage(v); return end
+        if page[3] == "challenges" or page[3] == "achievements" or page[3] == "repace" or page[3] == "ybook" then addCards(v, pane); refreshPage(v); return end
         local lp = pane
         if page[3] == "calendar" then v.pop = ns.Theme.Panel(pane, T.C.bg, T.C.gold); lp = v.pop end -- the day list lives in a click popup
         v.list = P.NewList(lp, "TorporSimGuild" .. page[1], 10, ROWH, function(p)

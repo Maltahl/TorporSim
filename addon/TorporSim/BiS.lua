@@ -376,7 +376,7 @@ function B.OnEvent(ev, a1)
     end
 end
 
--- rows in paper-doll order {slot, id, owned = "equipped"|"bags"|"bank"|nil} and progress have/total
+-- rows in paper-doll order {slot, id, owned = "equipped"|"bags"|"bank"|nil, pick = the pick you own} and progress have/total
 function B.Progress(list)
     local own = ns.OwnedItems and ns.OwnedItems() or {}
     local eq = {}
@@ -396,12 +396,12 @@ function B.Progress(list)
     for _, slot in ipairs(PAPERDOLL) do
         local id = list and list.set[tostring(slot)]
         if id and not (slot == 17 and twoMain) then -- a two-hander as main-hand BiS parks the off-hand picks (kept, not counted)
-            local o, rank = ownedAs(id), 1
+            local o, rank, pick = ownedAs(id), 1, id
             if not o and list.slots then -- 4.20 ranked list: a backup you own is progress, not missing
-                for i, v in ipairs(list.slots[tostring(slot)] or {}) do local x = ownedAs(v); if x then o, rank = x, i; break end end
+                for i, v in ipairs(list.slots[tostring(slot)] or {}) do local x = ownedAs(v); if x then o, rank, pick = x, i, v; break end end
             end
             if o then have = have + 1 end
-            rows[#rows + 1] = { slot = slot, id = id, owned = o, rank = o and rank or nil }
+            rows[#rows + 1] = { slot = slot, id = id, owned = o, rank = o and rank or nil, pick = o and pick or nil }
         end
     end
     return rows, have, #rows
@@ -412,8 +412,36 @@ function B.Missing()
     local out = {}
     local l = B.InUse() or B.Lists()[1]
     if not l then return out end
+    if not l.set then l = B.ListOf(l) end -- the store list carries slots; B.Progress wants the derived set
     for _, r in ipairs((B.Progress(l))) do if not r.owned and r.id then out[r.id] = r.slot end end
     return out
+end
+
+-- 4.21 P5 #/me parity: the bisRunNext card — X/17 progress, M owned-but-unenchanted picks and the top-3 RUN NEXT strip.
+-- { have, total, toEnchant, next = { { name, kind, n, gain } } }; nil when there is no list in use.
+function B.Next()
+    local list = B.InUse() or B.Lists()[1]
+    if not list then return nil end
+    if not list.set then list = B.ListOf(list) end -- the store list carries slots, B.Progress wants the derived set
+    local rows, have, total = B.Progress(list)
+    local eq, ench = {}, {}
+    for slot = 1, 18 do
+        local ok, l = pcall(_G.GetInventoryItemLink or function() end, "player", slot)
+        if ns.NoSecret then l = ns.NoSecret(l) end
+        if ok and type(l) == "string" then
+            local id = tonumber(l:match("item:(%d+)"))
+            if id then eq[id] = tonumber(l:match("item:%d+:(%d+)")) or 0 end -- the link's enchant field; a plain link is unenchanted
+        end
+    end
+    for _, it in ipairs(ns.ScanContainers and ns.ScanContainers(ns.BagIDs(), "bag") or {}) do ench[it.id] = tonumber(it.enchant) or 0 end
+    for _, it in ipairs(ns.BankEquippables and ns.BankEquippables() or {}) do if ench[it.id] == nil then ench[it.id] = tonumber(it.enchant) or 0 end end
+    local toEnchant = 0
+    for _, r in ipairs(rows) do
+        if r.owned and r.pick and (eq[r.pick] or ench[r.pick] or 0) == 0 then toEnchant = toEnchant + 1 end
+    end
+    local next = {}
+    for _, p in ipairs(B.RunNext(3)) do next[#next + 1] = { name = p.name, kind = p.kind, n = p.n, gain = math.floor(p.gain * 10 + 0.5) / 10 } end
+    return { have = have, total = total, toEnchant = toEnchant, next = next }
 end
 
 -- "TorporSim: BiS for Enhancement (Phase 1)"; the first list that has the item, the active spec first

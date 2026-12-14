@@ -1617,6 +1617,7 @@ function P.Apply()
     pcall(P.Refresh)
 end
 _G.BINDING_HEADER_TORPORSIM = "TorporSim"
+_G.BINDING_NAME_TORPORSIM_PASTE = "Open the paste box: TS1/TSIM strings apply without reload"
 _G["BINDING_NAME_CLICK TorporSimPetKey:LeftButton"] = "Pet care (call, revive, feed, Mend Pet)"
 _G["BINDING_NAME_CLICK TorporSimPetDismiss:LeftButton"] = "Dismiss pet"
 

@@ -108,7 +108,8 @@ function X.Value(items, money)
 end
 
 ---------------------------------------------------------------- guild deal (Load Guild Deal)
--- the loaded orders: what this partner claimed (limited by what is left of each line) and the most the orders let you pay
+-- the loaded orders and (4.21 P1.4) the synced crafting commissions and barter offers: what this partner claims, takes or
+-- accepted. get = the items they hand over, give = the items you hand over, maxPay = the most you pay, recv = the gold you get.
 function X.LoadDeal(partner)
     if type(partner) ~= "string" or partner == "" then return nil end
     local orders = type(_G.TorporSimCharDB) == "table" and type(_G.TorporSimCharDB.orders) == "table" and _G.TorporSimCharDB.orders or {}
@@ -139,8 +140,45 @@ function X.LoadDeal(partner)
             end
         end
     end
+    local give, recv = {}, 0
+    local O = ns.Orders
+    if type(O) == "table" and type(O.CraftSynced) == "function" and type(O.MatSynced) == "function" then
+        for _, r in ipairs(O.CraftSynced() or {}) do
+            if r.st == "taken" or r.st == "crafted" then
+                if type(r.by) == "string" and same(partner, r.by) and type(me) == "string" and same(me, r.tk) then
+                    -- they ordered, I take it: I hand over the item and get the tip
+                    if (num(r.i) or 0) > 0 then give[r.i] = (give[r.i] or 0) + (num(r.q) or 1) end
+                    recv = recv + (num(r.tip) or 0)
+                    found = true
+                elseif type(r.by) == "string" and type(me) == "string" and same(me, r.by) and type(r.tk) == "string" and same(partner, r.tk) then
+                    -- I ordered, they take it: I get the item and pay the tip
+                    if (num(r.i) or 0) > 0 then get[r.i] = (get[r.i] or 0) + (num(r.q) or 1) end
+                    pay = pay + (num(r.tip) or 0)
+                    found = true
+                end
+            end
+        end
+        for _, r in ipairs(O.MatSynced() or {}) do
+            if r.st == "accepted" then
+                local p, q = num(r.p) or 0, num(r.q) or 1
+                if type(r.by) == "string" and same(partner, r.by) and (r.acc == nil or (type(me) == "string" and same(me, r.acc))) then
+                    -- they offered, I accepted: I get the item and pay price x qty; what they also want goes out of my bags
+                    if (num(r.i) or 0) > 0 then get[r.i] = (get[r.i] or 0) + q end
+                    pay = pay + p * q
+                    for _, g in ipairs(r.gives or {}) do give[g.id] = (give[g.id] or 0) + (num(g.qty) or 1) end
+                    found = true
+                elseif type(r.by) == "string" and type(me) == "string" and same(me, r.by) and type(r.acc) == "string" and same(partner, r.acc) then
+                    -- I offered, they accepted: I hand over the item and the gives, they pay price x qty
+                    if (num(r.i) or 0) > 0 then give[r.i] = (give[r.i] or 0) + q end
+                    for _, g in ipairs(r.gives or {}) do give[g.id] = (give[g.id] or 0) + (num(g.qty) or 1) end
+                    recv = recv + p * q
+                    found = true
+                end
+            end
+        end
+    end
     if not found then return nil end
-    X.deal = { partner = partner, get = get, maxPay = pay }
+    X.deal = { partner = partner, get = get, maxPay = pay, give = give, recv = recv }
     X.Refresh()
     return X.deal
 end
@@ -166,8 +204,25 @@ function X.Judge(s)
             for _, it in ipairs(s.get) do
                 if (d.get[it.id] or 0) < it.n then extra = true end
             end
-            if extra then flags[#flags + 1] = { kind = "deal", text = L["Items that are not on the loaded guild deal."] }
-            elseif s.giveMoney > d.maxPay then flags[#flags + 1] = { kind = "deal", text = string.format(L["You pay %s; the deal allows %s."], gold(s.giveMoney), gold(d.maxPay)) } end
+            -- 4.21: what the deal says each side hands over must be on that side of the window
+            local missing, missingThem = false, false
+            for id, n in pairs(d.give or {}) do
+                local have = 0
+                for _, it in ipairs(s.give) do if it.id == id then have = have + (it.n or 1) end end
+                if have < n then missing = true end
+            end
+            for id, n in pairs(d.get or {}) do
+                local have = 0
+                for _, it in ipairs(s.get) do if it.id == id then have = have + (it.n or 1) end end
+                if have < n then missingThem = true end
+            end
+            if extra or missing or missingThem then
+                flags[#flags + 1] = { kind = "deal", text = L["The trade does not match the loaded guild deal."] }
+            elseif s.giveMoney > d.maxPay then
+                flags[#flags + 1] = { kind = "deal", text = string.format(L["You pay %s; the deal allows %s."], gold(s.giveMoney), gold(d.maxPay)) }
+            elseif (d.recv or 0) > 0 and s.getMoney < d.recv then
+                flags[#flags + 1] = { kind = "deal", text = string.format(L["They pay %s; the deal says %s."], gold(s.getMoney), gold(d.recv)) }
+            end
         end
     end
     return { give = give, get = get, flags = flags, lock = #flags > 0 }

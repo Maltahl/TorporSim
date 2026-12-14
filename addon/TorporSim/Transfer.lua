@@ -571,6 +571,21 @@ function X.StacksFor(id, qty)
     end
     return left == 0 and out or nil
 end
+-- the same for several { id, qty } specs at once (a materials barter mail): every spec must fit and all attachments must
+-- fit in one mail -> {{ id, bag, slot, count }} | nil
+function X.StacksForMany(specs)
+    local out, n = {}, 0
+    for _, s in ipairs(specs or {}) do
+        local st = X.StacksFor(s.id, s.qty)
+        if not st then return nil end
+        for _, x in ipairs(st) do
+            out[#out + 1] = x
+            n = n + 1
+            if n > X.PER_MAIL then return nil end
+        end
+    end
+    return out
+end
 -- fill the send-mail form with mail number i (never presses Send)
 function X.PrepareMail()
     if not X.atMail or pc(_G.InCombatLockdown) then say(L["Open a mailbox first."]); return false end

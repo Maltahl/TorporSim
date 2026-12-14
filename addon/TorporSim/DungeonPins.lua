@@ -122,7 +122,7 @@ if ns.Comm and ns.Comm.Register then ns.Comm.Register(DP.KIND, DP.OnPing, "pings
 ---------------------------------------------------------------- John tools (F300)
 local function mapOf(name)
     local GD, J = ns.GD, ns.Journal
-    local dm = J.DungeonMap(name, GD and GD.Data and GD.Data() and GD.Data().floors)
+    local dm = J.DungeonMap(name, GD and GD.Floors and GD.Floors())
     if not dm then error("no dungeon map for that name", 0) end
     return dm
 end

@@ -126,7 +126,7 @@ end
 -- main_bg.tga's gold divider (x 150 of 512, diamond to x 162) lands on the sidebar's right edge, the diamond stays in the left slice
 function T.test_window_art_divider_sits_on_the_sidebar_edge()
     Mock.reset()
-    local ns = Mock.load("Theme", "UI")
+    local ns = Mock.load("Json", "Theme", "UI") -- UI.lua calls ns.Guard at load time (TOC loads Json first)
     local side = 160
     local w, u = ns.UI.ArtSplit(side)
     assert(math.abs(150 / 512 / u * w - side) < 1, "divider centre at the sidebar edge")

@@ -3,8 +3,10 @@
 -- context, so the first accepted sample after a reset is pinned and later different values are ignored (not evidence of a move).
 -- SHARD_TRANSFER is the only proof of a change. Session only, never saved. Receivers show "same layer" only when both keys are equal,
 -- fresh (10 min) and from the same zone; never "different layer".
--- Guild beacon: Comm kind "L" (consent "position", like the map dots), "1;<key>;<map id>;<sampled-at unix s>". A separate kind keeps
--- 4.19 clients' strict P and C parsers working (they drop unknown kinds). Ask buttons only open the whisper edit box: the player sends.
+-- Guild beacon: Comm kind "E" (consent "position", like the map dots), "1;<key>;<map id>;<sampled-at unix s>". Kind "E" and not "L"
+-- because Comm.lua:381 already registers "L" for F226 Tracker.OnLeaderMsg on the party lane; a second "L" registration silently
+-- replaced that handler and every pull packet then died on the lane check (drop("lane")). A separate kind keeps 4.19 clients'
+-- strict P and C parsers working (they drop unknown kinds). Ask buttons only open the whisper edit box: the player sends.
 local _, ns = ...
 ns = ns or _G.TorporSim or {}
 _G.TorporSim = ns
@@ -85,7 +87,7 @@ function L.Fresh()
     if s.key and s.at and wall() - s.at <= L.TTL and s.zone == playerMap() then return s.key, s.zone end
 end
 
----------------------------------------------------------------- guild beacon (kind L)
+---------------------------------------------------------------- guild beacon (kind E)
 function L.Encode(key, zone, at) return string.format("1;%s;%.0f;%.0f", key, zone, at) end
 function L.Parse(body, now)
     if type(body) ~= "string" or #body > 60 then return nil, "format" end
@@ -110,7 +112,7 @@ function L.Beacon()
     local t = clock()
     if sent and t - sent.t < L.MIN_GAP then return false end
     if sent and sent.key == key and sent.zone == zone and t - sent.t < L.BEACON then return false end
-    if not ns.Comm.Send("L", L.Encode(key, zone, L.state.at)) then return false end
+    if not ns.Comm.Send("E", L.Encode(key, zone, L.state.at)) then return false end
     sent = { key = key, zone = zone, t = t }
     return true
 end
@@ -173,8 +175,8 @@ end
 L.RegisterTools()
 
 ---------------------------------------------------------------- wiring
-if ns.Codec and ns.Codec.MAX_CHUNKS then ns.Codec.MAX_CHUNKS.L = 1 end
-if ns.Comm and ns.Comm.Register then ns.Comm.Register("L", L.OnMessage, "position") end
+if ns.Codec and ns.Codec.MAX_CHUNKS then ns.Codec.MAX_CHUNKS.E = 1 end
+if ns.Comm and ns.Comm.Register then ns.Comm.Register("E", L.OnMessage, "position") end
 if _G.CreateFrame and not L.frame then
     pcall(function()
         local f = _G.CreateFrame("Frame")

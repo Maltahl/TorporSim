@@ -244,4 +244,47 @@ function T.test_nothing_is_sent_to_comm_and_data_has_no_character_names()
     eq(sent, 0)
 end
 
+function T.test_roi_ranks_every_slot_purchase_cheapest_first()
+    local _, B = setup()
+    local rows = B.Roi()
+    assert(#rows > 0, "rows")
+    eq(rows[1].name, "Small Brown Pouch", "cheapest slot first: 100 copper for 6 slots")
+    eq(rows[1].perSlot, 17, "100 / 6 rounded")
+    eq(rows[1].kind, "bag")
+    local bank = 0
+    for _, r in ipairs(rows) do
+        assert(r.perSlot > 0 and r.slots >= 1, "every row has slots and a unit price")
+        if r.kind == "bank" then bank = bank + 1 end
+    end
+    eq(bank, #B.BANK_COSTS, "every unowned bank slot is offered")
+    for i = 2, #rows do
+        assert(rows[i - 1].perSlot <= rows[i].perSlot, "sorted by copper per slot")
+    end
+end
+
+function T.test_roi_owned_bank_slots_and_ah_prices_change_the_table()
+    local _, B = setup()
+    local rows = B.Roi({ ownedBank = 5, price = function(id) if id == 4245 then return 5000 end end })
+    local byName = {}
+    for _, r in ipairs(rows) do byName[r.name] = r end
+    local bankRows = 0
+    for _, r in ipairs(rows) do
+        if r.kind == "bank" then bankRows = bankRows + 1 end
+        assert(r.name:find("bank slot") ~= 1 or r.name:find("of 1"), "owned bank slots are not offered again")
+    end
+    eq(bankRows, 1, "only the last bank slot is left to buy")
+    local mw = byName["Mageweave Bag"]
+    assert(mw, "mageweave row")
+    eq(mw.where, "ah", "AH price beats the vendor price for it")
+    eq(mw.perSlot, 417, "5000 / 12 rounded")
+end
+
+function T.test_roi_tool_is_a_read_tool()
+    local ns = setup()
+    eq(ns.Tools.reg["bankalt.roi"].kind, "read")
+    local res = ns.Tools.Call("bankalt.roi", {})
+    assert(res.ok, tostring(res.err))
+    assert(res.r.caveat and #res.r.rows > 0, "tool answers with a caveat and rows")
+end
+
 return T

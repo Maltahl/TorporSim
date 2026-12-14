@@ -16,15 +16,15 @@ end
 
 function T.test_kit_check_counts_have_need_short()
     local _, O = setup({ [13511] = 1, [250341] = 1, [13444] = 9 })
-    local c = O.KitCheck("healer", "bis") -- 13511 x1, 250341 x3, 13452 x3, 13931 x5, 13444 x5, 20748 x2
+    local c = O.KitCheck("healer", "bis") -- 13511 x1, 250341 x2, 13452 x2, 13931 x5, 13444 x5, 20748 x2 (Dec 11-12: elixirs halved)
     assert(c and #c.lines == 6, "one line per kit item")
     local by = {}
     for _, l in ipairs(c.lines) do by[l.id] = l end
     eq(by[13511].have, 1); eq(by[13511].short, 0)
-    eq(by[250341].have, 1); eq(by[250341].short, 2)
+    eq(by[250341].have, 1); eq(by[250341].short, 1)
     eq(by[13444].have, 9); eq(by[13444].short, 0, "more than needed is not negative")
-    eq(by[13452].short, 3)
-    eq(c.missing, 4, "lines still short"); eq(c.units, 2 + 3 + 5 + 2, "units short")
+    eq(by[13452].short, 2)
+    eq(c.missing, 4, "lines still short"); eq(c.units, 1 + 2 + 5 + 2, "units short")
     assert(not c.complete and by[13511].icon == 1000 + 13511 and by[13511].name == "Item 13511", "icons and names")
     assert(O.KitCheck("nope", "bis") == nil and O.KitCheck("healer", "x") == nil)
 end
@@ -44,7 +44,7 @@ function T.test_order_missing_is_a_draft_not_an_order()
     assert(d and O.draft == d, "the draft is open for the player")
     local q = {}
     for _, l in ipairs(d.lines) do q[l.id] = l.qty end
-    eq(q[250341], 2, "only what is short"); eq(q[13511], 1); assert(#d.lines == 6)
+    eq(q[250341], 1, "only what is short"); eq(q[13511], 1); assert(#d.lines == 6)
     assert(d.why:find("missing", 1, true), d.why)
     eq(next(_G.TorporSimDB.ordersOut or {}), nil, "nothing queued until Create order")
 end
@@ -56,7 +56,7 @@ function T.test_kit_rows_show_have_and_missing_toggle()
     for _, r in ipairs(O.GuildRows("all")) do if r.kit == "healer" then row = r end end
     assert(row and row.right:find("1/6", 1, true), "lines stocked of the BIS kit: " .. tostring(row and row.right))
     local tip = O.KitTip("healer", "bis")
-    assert(tip:find("1/1 x Item 13511", 1, true) and tip:find("0/3 x Item 250341", 1, true), tip)
+    assert(tip:find("1/1 x Item 13511", 1, true) and tip:find("0/2 x Item 250341", 1, true), tip)
     -- the BIS button drafts the whole kit, or only the missing part when the toggle is on
     O.kitMissing = true
     for _, r in ipairs(O.GuildRows("all")) do if r.kit == "healer" then r.a[2]() end end
@@ -92,8 +92,8 @@ function T.test_john_tools_check_and_prepare()
     local ns, O, TL = setup({ [250341] = 1 })
     local r = TL.Call("orders.kit_check", { kit = "healer", tier = "bis" })
     assert(r.ok, tostring(r.err))
-    eq(r.r.of, 6); eq(r.r.have, 0, "no line fully stocked"); eq(r.r.units, 18)
-    assert(r.r.short:find("250341:2", 1, true) and r.r.short:find("13511:1", 1, true), r.r.short)
+    eq(r.r.of, 6); eq(r.r.have, 0, "no line fully stocked"); eq(r.r.units, 16)
+    assert(r.r.short:find("250341:1", 1, true) and r.r.short:find("13511:1", 1, true), r.r.short)
     for _, k in ipairs(O.KIT_ORDER) do
         for _, tier in ipairs({ "bis", "budget" }) do
             local res = TL.RunAll({ { name = "orders.kit_check", args = { kit = k, tier = tier } } })

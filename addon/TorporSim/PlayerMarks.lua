@@ -55,6 +55,45 @@ function PM.Set(name, kind, note, class)
     return true
 end
 
+-- 4.21 P4.3: auto-tracked history. Grouped() and Whispered() stamp the time and count the event; Set() and Star()
+-- never wipe them, so the Players page can show "grouped 3x, whispered 1x" beside like/avoid and the stars.
+function PM.Grouped(name)
+    local k = PM.Key(name)
+    if not k then return nil end
+    local marks = db().marks
+    local m = marks[k] or {}
+    m.g, m.gn = now(), (m.gn or 0) + 1
+    marks[k] = m
+    if PM.changed then PM.changed() end
+    return true
+end
+function PM.Whispered(name)
+    local k = PM.Key(name)
+    if not k then return nil end
+    local marks = db().marks
+    local m = marks[k] or {}
+    m.w, m.wn = now(), (m.wn or 0) + 1
+    marks[k] = m
+    if PM.changed then PM.changed() end
+    return true
+end
+-- 0-3 stars; 0 clears, anything above 3 clamps. The mark kind and note are untouched.
+function PM.Star(name, n)
+    local k = PM.Key(name)
+    if not k then return nil end
+    n = math.floor(tonumber(n) or 0)
+    if n < 0 then n = 0 elseif n > 3 then n = 3 end
+    local marks = db().marks
+    local m = marks[k]
+    if n == 0 then
+        if m then m.s = nil end
+    else
+        m = m or {}; m.s = n; marks[k] = m
+    end
+    if PM.changed then PM.changed() end
+    return true
+end
+
 function PM.Recent() return db().recent end
 
 -- the Players page: { n, c, t (last grouped), m (mark) }: the recent list newest first, then other marked players by name

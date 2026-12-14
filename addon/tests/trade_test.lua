@@ -220,5 +220,42 @@ function T.test_no_percent_d_and_no_blizzard_replacement()
     assert(not src:find("TradeFrame:Hide"), "never hides the Blizzard frame")
 end
 
+function T.test_load_deal_from_synced_commissions_and_offers()
+    local X, ns = setup()
+    ns.Orders = {
+        CraftSynced = function() return {
+            { id = 9, i = 13444, q = 2, by = "Stranger", tk = "Me", st = "taken", tip = 500 }, -- they ordered, I take it
+            { id = 8, i = 14047, q = 1, by = "Me", tk = "Stranger", st = "open", tip = 100 }, -- open: no live deal yet
+        } end,
+        MatSynced = function() return {
+            { id = 5, i = 2589, q = 10, p = 30, gives = { { id = 2592, qty = 4 } }, by = "Stranger", st = "accepted", acc = "Me" }, -- they offered, I accepted
+            { id = 4, i = 2592, q = 5, p = 50, by = "Stranger", st = "open" },
+        } end,
+    }
+    local d = X.LoadDeal("Stranger")
+    assert(d, "a live commission and an accepted offer are a deal")
+    eq(d.get[2589], 10, "the material they hand over"); eq(d.maxPay, 300, "the gold I pay")
+    eq(d.give[13444], 2, "the commissioned item I hand over"); eq(d.give[2592], 4, "the give item")
+    eq(d.recv, 500, "the tip I get")
+    local function dealFlags(v) local n = 0; for _, f in ipairs(v.flags or {}) do if f.kind == "deal" then n = n + 1 end end; return n end
+    -- the trade matches the deal: no deal flag
+    friends = { "Stranger" }
+    mine = { { 13444, 2 }, { 2592, 4 } }; theirs = { { 2589, 10 } }; pmoney = 300; tmoney = 500
+    eq(dealFlags(X.Judge(X.Read())), 0, "the trade matches the deal")
+    -- the deal's item missing from my side: flagged
+    mine = { { 13444, 2 } }
+    assert(dealFlags(X.Judge(X.Read())) > 0, "missing deal item flags")
+    -- they pay less than the deal says: flagged
+    mine = { { 13444, 2 }, { 2592, 4 } }; tmoney = 400
+    local found = false
+    for _, f in ipairs(X.Judge(X.Read()).flags or {}) do if f.kind == "deal" and f.text:find("deal says") then found = true end end
+    assert(found, "underpaying the deal flags")
+    -- open rows are no live deal
+    ns.Orders.CraftSynced = function() return { { id = 8, i = 14047, q = 1, by = "Me", tk = "Stranger", st = "open", tip = 100 } } end
+    ns.Orders.MatSynced = function() return { { id = 4, i = 2592, q = 5, p = 50, by = "Stranger", st = "open" } } end
+    X.deal = nil
+    eq(X.LoadDeal("Stranger"), nil, "open rows are no deal")
+end
+
 function T.test_zz_restore_createframe() _G.CreateFrame = CF0 end -- no leak into later test files (trail_consent needs it)
 return T

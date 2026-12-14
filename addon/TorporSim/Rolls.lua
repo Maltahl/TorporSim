@@ -262,7 +262,7 @@ end
 local decide
 function R.Decide(f, thr)
     local a = decide(f, thr)
-    if f then a.tags, a.prio, a.cmp = f.roleTags, f.prio, R.Compare(f) end
+    if f then a.tags, a.prio, a.cmp = f.roleTags, f.prio, R.Compare(f); a.id = f.id end
     return a
 end
 decide = function(f, thr)
@@ -313,7 +313,17 @@ function R.Tip(a, m)
     return s
 end
 local ROLEWORD = { tank = "tank", healer = "healer", dps = "damage" }
--- the extra tooltip lines: the role tags ("Made for: healer, damage" + "yours" / "another role's") and the compare line
+-- the guild loot council's tank priority set, from the signed "loot" update (4.21 P5.3d, server/sync.js lootOf).
+-- -> true when the officers marked the item, false when they did not, nil when nothing is synced or no item was asked for.
+function R.TankPrio(id)
+    local U = ns.Updates
+    local u = U and U.Get and U.Get("loot")
+    local d = type(u) == "table" and type(u.d) == "table" and u.d or nil
+    if not d or type(d.prio) ~= "table" or not id then return nil end
+    for _, p in ipairs(d.prio) do if p == id then return true end end
+    return false
+end
+-- the extra tooltip lines: the role tags ("Made for: healer, damage" + "yours" / "another role's"), the compare line and the loot council line
 function R.TipLines(a)
     local out = {}
     if not a then return out end
@@ -322,6 +332,7 @@ function R.TipLines(a)
         for _, t in ipairs(a.tags) do w[#w + 1] = L[ROLEWORD[t] or t] end
         out[#out + 1] = string.format(L["Made for: %s (%s)"], table.concat(w, ", "), a.prio == "mine" and L["your role"] or L["another role"])
     end
+    if R.TankPrio(a.id) then out[#out + 1] = L["Guild loot council: a tank priority item, tanks roll first"] end
     local c = a.cmp
     if c then
         local best = c.best == "de" and L["Disenchant"] or c.best == "ah" and L["the AH"] or L["vendor"]

@@ -19,7 +19,8 @@ W.KEY, W.FRAME = "lfg", "LFGParentFrame"
 W.PANES = { "browse", "group", "post" }
 W.WAIT = 15 -- seconds the hand-off waits for LFG_LIST_ACTIVE_ENTRY_UPDATE after the post click
 W.pane = "browse"
-local WIDTH, HEIGHT = 600, 440
+W.W, W.H = 960, 580 -- 4.21 P4: the two-pane rebuild size
+local WIDTH, HEIGHT = W.W, W.H
 
 local function pc(f, ...) if type(f) ~= "function" then return nil end local ok, a = pcall(f, ...); if ok then return a end end
 local function combat() return pc(_G.InCombatLockdown) and true or false end
@@ -246,4 +247,175 @@ if TL and TL.Register then
     TL.Register("lfg.switch_window", { kind = "action", desc = "Switch between TorporSim's group finder and the game's for this visit",
         returns = "true", run = function() if ns.Swap then ns.Swap.Switch(W.KEY) end return true end })
 end
+---------------------------------------------------------------- 4.21 P4.2: the two-pane left column data (pure)
+-- Quick dungeon chips, Groups cards, Players rows and Run again are plain tables; the window frames only draw them.
+W.CATEGORIES = { "Dungeons", "Raids", "Quests & Zones", "PvP" }
+-- level band first (within 5 levels, the same band GuildChat uses), then All, then one chip per in-band dungeon
+-- carrying the [inf] Forever badge and inline wing pills ("GY|Lib|Arm|Cath")
+function W.Chips(level, dungeons)
+    local lv = tonumber(level) or 60
+    local out = { { label = "For your level", kind = "level" }, { label = "All", kind = "all" } }
+    for _, d in ipairs(dungeons or {}) do
+        if d.min and d.max and lv >= d.min - 5 and lv <= d.max + 5 then
+            local c = { label = d.name, name = d.name, kind = "dungeon" }
+            if d.forever then c.forever = true end
+            if type(d.wings) == "table" and #d.wings > 0 then c.wings = table.concat(d.wings, "|") end
+            out[#out + 1] = c
+        end
+    end
+    return out
+end
+-- one Groups card: 5 circular role slots (filled vs hollow), FRESH or a killed/total boss pip bar, one join action
+function W.GroupCard(row, o)
+    row = type(row) == "table" and row or {}
+    o = type(o) == "table" and o or {}
+    local filled = 0
+    for _ in ipairs(row.people or {}) do filled = filled + 1 end
+    local dots = {}
+    for i = 1, 5 do dots[i] = i <= filled end
+    local pips
+    if o.fresh then pips = "FRESH"
+    elseif type(row.kills) == "table" and #row.kills > 0 then
+        local got = 0
+        for _, k in ipairs(row.kills) do got = got + (tonumber(k) or 0) end
+        pips = got .. "/" .. #row.kills
+    end
+    return {
+        leader = row.leader, level = row.leaderLevel, class = row.leaderClass,
+        slots = { filled = filled, open = math.max(0, 5 - filled), dots = dots },
+        pips = pips, action = row.leader and "Apply" or "Ask to Join", timer = "0:40",
+    }
+end
+-- a solo board listing, a /4 chat post and a synced guild card become one Players row each, best candidate first
+function W.DistChip(travel)
+    local m = type(travel) == "table" and tonumber(travel.minutes)
+    if not m then return nil end
+    local T = ns.Travel
+    if type(T) == "table" and type(T.MMSS) == "function" then return T.MMSS(m) end
+    return string.format("%d:%02d", math.floor(m / 60), math.floor(m) % 60)
+end
+function W.Players(listings, posts, guild, travel)
+    local rank = { board = 0, chat = 1, guild = 2 }
+    local out = {}
+    for _, l in ipairs(listings or {}) do
+        local p = (type(l.people) == "table" and l.people[1]) or {}
+        out[#out + 1] = { source = "board", name = p.name or l.leader, level = p.level or l.leaderLevel,
+            class = p.classId or l.leaderClass, zone = l.zone, dist = W.DistChip(travel), roles = {}, action = "+" }
+    end
+    for _, c in ipairs(posts or {}) do
+        out[#out + 1] = { source = "chat", name = c.n, level = c.l, roles = c.r and { c.r } or {}, action = "Suggest Invite" }
+    end
+    for _, c in ipairs(guild or {}) do
+        out[#out + 1] = { source = "guild", name = c.n, level = c.l, roles = c.r and { c.r } or {}, action = "Suggest Invite" }
+    end
+    table.sort(out, function(a, b)
+        if (a.level or 0) ~= (b.level or 0) then return (a.level or 0) > (b.level or 0) end
+        return (rank[a.source] or 9) < (rank[b.source] or 9)
+    end)
+    return out
+end
+-- Run again: the instances the player has actually killed, most kills first
+function W.RunAgain(kills)
+    local out = {}
+    for name, n in pairs(type(kills) == "table" and kills or {}) do
+        if (tonumber(n) or 0) > 0 then out[#out + 1] = { name = name, kills = tonumber(n) } end
+    end
+    table.sort(out, function(a, b) return a.kills > b.kills end)
+    return out
+end
+
+-- right column: the five tabs as data; TAB_CONTENT maps each tab key to the module that draws its pane
+W.TABS = { "+ Create", "Your Group", "Filters", "Whispers", "Allies & Raid Manager" }
+W.TAB_KEYS = { "create", "group", "filters", "whispers", "allies" }
+W.TAB_CONTENT = { create = "LFGPost", group = "LFGLeader", filters = "LFGFilter", whispers = "LFGChat", allies = "Allies" }
+function W.Select(tab)
+    for i, t in ipairs(W.TABS) do if t == tab then return W.TAB_KEYS[i] end end
+    return nil
+end
+
+---------------------------------------------------------------- 4.21 P4.4: the guarded two-pane frames
+-- Build2Pane creates the 960x580 resizable frame (category bar, left column, right tab bar); Refresh2 fills the left
+-- column from the pure builders above; SetTab switches the right column. Every client call is type-guarded, and the
+-- whole build is skipped in combat.
+local function inCombat2() local f = _G.InCombatLockdown; return type(f) == "function" and f() and true or false end
+local function sc(f, m, ...) if type(f) == "table" and type(f[m]) == "function" then return f[m](f, ...) end end
+local function newFrame(kind, name, parent)
+    local f = _G.CreateFrame
+    if type(f) ~= "function" then return nil end
+    local ok, fr = pcall(f, kind, name, parent)
+    return ok and fr or nil
+end
+
+W.dungeons, W.posts, W.guild, W.kills = W.dungeons or {}, W.posts or {}, W.guild or {}, W.kills or {}
+W.tab = W.tab or "create"
+
+function W.Build2Pane(parent)
+    if inCombat2() then return false end
+    local f = newFrame("Frame", "TorporSimGroupFinder2", parent or _G.UIParent)
+    if not f then return false end
+    W.f2 = { cats = {}, catLabels = {}, tabs = {}, tabLabels = {}, chips = {}, groups = {}, groupTexts = {}, players = {}, run = {} }
+    sc(f, "SetSize", W.W, W.H); sc(f, "SetResizable", true); sc(f, "SetMovable", true); sc(f, "EnableMouse", true)
+    for i, label in ipairs(W.CATEGORIES) do
+        local b = newFrame("Button", "TorporSimLFG2Cat", f)
+        if b then
+            sc(b, "SetText", label)
+            W.f2.cats[#W.f2.cats + 1] = b; W.f2.catLabels[#W.f2.catLabels + 1] = label
+        end
+    end
+    for i, label in ipairs(W.TABS) do
+        local b = newFrame("Button", "TorporSimLFG2Tab", f)
+        if b then
+            local key = W.TAB_KEYS[i]
+            sc(b, "SetText", label)
+            sc(b, "SetScript", "OnClick", function() W.SetTab(key) end)
+            W.f2.tabs[#W.f2.tabs + 1] = b; W.f2.tabLabels[#W.f2.tabLabels + 1] = label
+        end
+    end
+    W.f2.root = f
+    W.Refresh2()
+    return true
+end
+
+function W.Refresh2()
+    local g = W.f2
+    if not g then return end
+    local uf = _G.UnitLevel
+    local lv = tonumber(type(uf) == "function" and uf() or nil) or 60
+    -- left column: quick chips, Groups cards, Players rows, Run again
+    g.chips = {}
+    for _, c in ipairs(W.Chips(lv, W.dungeons)) do
+        local b = newFrame("Button", "TorporSimLFG2Chip", g.root)
+        if b then sc(b, "SetText", c.label) end
+        g.chips[#g.chips + 1] = { chip = c, button = b }
+    end
+    local C = ns.LFGCards
+    local rows = type(C) == "table" and type(C.Board) == "function" and (C.Board() or {}) or {}
+    g.groups, g.groupTexts = {}, {}
+    for _, row in ipairs(rows) do
+        local card = W.GroupCard(row, { fresh = (tonumber(row.age) or 999) < 120 })
+        local b = newFrame("Button", "TorporSimLFG2Group", g.root)
+        if b then sc(b, "SetText", (card.leader or "?") .. "  " .. (card.pips or "")) end
+        g.groups[#g.groups + 1] = { card = card, button = b }
+        g.groupTexts[#g.groupTexts + 1] = card
+    end
+    local solo = {}
+    for _, row in ipairs(rows) do
+        if (tonumber(row.members) or #(row.people or {})) == 1 then solo[#solo + 1] = row end
+    end
+    g.players = W.Players(solo, W.posts, W.guild, nil)
+    g.run = W.RunAgain(W.kills)
+end
+
+function W.SetTab(tab)
+    for i, k in ipairs(W.TAB_KEYS) do
+        if k == tab then
+            W.tab = tab
+            local b = W.f2 and W.f2.tabs[i]
+            sc(b, "Show")
+            return tab
+        end
+    end
+    return nil
+end
+
 return W

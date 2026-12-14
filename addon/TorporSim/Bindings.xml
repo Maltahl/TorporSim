@@ -9,4 +9,6 @@
 	<Binding name="TORPORSIM_CANCEL_NEXT" header="TORPORSIM">
 		TorporSim_CancelNext()
 	</Binding>
+	<!-- 4.21 P5: "Copy TS1: to Addon" zero-reload paste; default Ctrl+K set by UI.SetPasteKeyDefault -->
+	<Binding name="TORPORSIM_PASTE" header="TORPORSIM" category="ADDONS">TorporSim.UI.QuickPaste()</Binding>
 </Bindings>

@@ -295,4 +295,29 @@ function T.test_run_next_tool_three_long_names_fit()
     assert(#tr[1].r.places == 3)
 end
 
+-- 4.21 P5 #/me parity: the bisRunNext card = X/17 progress, M owned-but-unenchanted picks, top-3 RUN NEXT strip
+function T.test_bis_next_card_has_progress_to_enchant_and_run_next()
+    -- A: owned picks keep their enchant state: an owned pick without an enchant counts "to enchant", an enchanted one does not
+    local ns, B = runSetup({ gear = { [10] = 105 }, picks = { [10] = { 103, 105, 101 }, [11] = { 200, 201 } } })
+    ns.OwnedItems = function() return { [200] = true } end
+    ns.ScanContainers = function() return { { id = 102, enchant = 0 } } end
+    ns.BankEquippables = function() return { { id = 200, enchant = 3 } } end
+    local n = B.Next()
+    assert(n and n.have == 2 and n.total == 2, n and (n.have .. "/" .. n.total))
+    assert(n.toEnchant == 1, tostring(n.toEnchant)) -- 105 equipped without an enchant; 200 banked with enchant 3 is done
+    assert(#n.next == 0, #n.next)
+    -- B: nothing owned: the top RUN NEXT strip ranks the places of the missing picks
+    local _, B2 = runSetup({ gear = { [10] = 100 }, picks = { [10] = { 101, 102 }, [11] = { 200 } } })
+    local m = B2.Next()
+    assert(m.have == 0 and m.toEnchant == 0, m.have .. "/" .. m.toEnchant)
+    assert(m.next[1].name == "Stratholme" and m.next[1].n == 2 and m.next[2].name == "Ring Quest", m.next[1].name .. "/" .. m.next[2].name)
+end
+
+-- 4.21: B.Missing() ran the raw store list into B.Progress and crashed behind a pcall (the quest-upgrade badge never showed)
+function T.test_missing_survives_the_store_list()
+    local _, B = runSetup({ gear = { [10] = 100 }, picks = { [10] = { 101, 102 }, [11] = { 200 } } })
+    local m = B.Missing()
+    assert(m[101] == 10 and m[200] == 11 and m[102] == nil, "the top picks you lack, keyed by item id")
+end
+
 return T

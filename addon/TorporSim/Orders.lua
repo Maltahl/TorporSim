@@ -416,21 +416,48 @@ O.STATUS = { open = L["open"], claimed = L["claimed"], sent = L["crafted/sent"],
 -- Prayer of Spirit, so the caster and healer kits take Elixir of the Mongoose; KitTip shows the reason line
 local NO_INT_ELIXIR = "Mongoose, not Intellect / Spirit elixirs: Greater Intellect doesn't stack with Arcane Intellect on Forever (nor elixir Spirit with Divine Spirit)"
 O.KITS = {
-    melee = { role = "Physical melee dps", label = "Melee (physical)", bis = { { 13510, 1 }, { 13452, 3 }, { 13453, 3 }, { 12820, 3 }, { 20452, 5 }, { 13446, 5 }, { 12404, 2 } },
-        budget = { { 9187, 3 }, { 9206, 3 }, { 18045, 5 }, { 3928, 5 }, { 7964, 2 } } },
-    hunter = { role = "Ranged physical dps", label = "Hunter", bis = { { 13510, 1 }, { 13452, 3 }, { 13928, 5 }, { 13446, 3 }, { 13444, 3 } }, budget = { { 9187, 3 }, { 18045, 5 }, { 3928, 3 }, { 13443, 3 } } },
-    caster = { role = "Spell dps (casters)", label = "Caster", bis = { { 13512, 1 }, { 13454, 3 }, { 13452, 3 }, { 18254, 5 }, { 13444, 5 }, { 20749, 2 } }, budget = { { 13452, 3 }, { 13931, 5 }, { 13443, 5 } },
+    melee = { role = "Physical melee dps", label = "Melee (physical)", bis = { { 13510, 1 }, { 13452, 2 }, { 13453, 2 }, { 12820, 3 }, { 20452, 5 }, { 13446, 5 }, { 12404, 2 } },
+        budget = { { 9187, 2 }, { 9206, 2 }, { 18045, 5 }, { 3928, 5 }, { 7964, 2 } } },
+    hunter = { role = "Ranged physical dps", label = "Hunter", bis = { { 13510, 1 }, { 13452, 2 }, { 13928, 5 }, { 13446, 3 }, { 13444, 3 } }, budget = { { 9187, 2 }, { 18045, 5 }, { 3928, 3 }, { 13443, 3 } } },
+    caster = { role = "Spell dps (casters)", label = "Caster", bis = { { 13512, 1 }, { 13454, 2 }, { 13452, 2 }, { 18254, 5 }, { 13444, 5 }, { 20749, 2 } }, budget = { { 13452, 2 }, { 13931, 5 }, { 13443, 5 } },
         note = NO_INT_ELIXIR },
-    healer = { role = "Healers (mana, healing)", label = "Healer", bis = { { 13511, 1 }, { 250341, 3 }, { 13452, 3 }, { 13931, 5 }, { 13444, 5 }, { 20748, 2 } },
-        budget = { { 20007, 3 }, { 13452, 3 }, { 21217, 5 }, { 13443, 5 }, { 20747, 1 } }, note = NO_INT_ELIXIR },
-    tank = { role = "Tanks (armor, threat)", label = "Tank", bis = { { 13510, 1 }, { 250334, 3 }, { 13452, 3 }, { 13455, 3 }, { 21023, 5 }, { 13446, 5 }, { 12404, 2 } },
-        budget = { { 13445, 3 }, { 9187, 3 }, { 18045, 5 }, { 3928, 5 }, { 7964, 2 } } },
+    healer = { role = "Healers (mana, healing)", label = "Healer", bis = { { 13511, 1 }, { 250341, 2 }, { 13452, 2 }, { 13931, 5 }, { 13444, 5 }, { 20748, 2 } },
+        budget = { { 20007, 2 }, { 13452, 2 }, { 21217, 5 }, { 13443, 5 }, { 20747, 1 } }, note = NO_INT_ELIXIR },
+    tank = { role = "Tanks (armor, threat)", label = "Tank", bis = { { 13510, 1 }, { 250334, 2 }, { 13452, 2 }, { 13455, 3 }, { 21023, 5 }, { 13446, 5 }, { 12404, 2 } },
+        budget = { { 13445, 2 }, { 9187, 2 }, { 18045, 5 }, { 3928, 5 }, { 7964, 2 } } },
 }
 O.KIT_ORDER = { "melee", "hunter", "caster", "healer", "tank" }
+-- Dec 11-12 hotfix: 30-minute stat elixirs became 1-hour, so a kit's elixir counts halve (ElixirQty(3) = 2); the ids are
+-- the elixir family above (Mongoose, Brute Force, Greater Arcane/Agility/Strength/Defense, Mageblood, Fortitude, Sages)
+O.ELIXIRS = { [9179] = true, [9187] = true, [9206] = true, [13445] = true, [13447] = true, [13452] = true,
+    [13453] = true, [13454] = true, [20007] = true, [250334] = true, [250341] = true }
+function O.ElixirQty(q)
+    q = tonumber(q) or 1
+    if q <= 1 then return 1 end
+    return math.floor(q / 2 + 0.5)
+end
 local TIERS = { bis = "BIS", budget = "Budget", custom = "Custom" }
 -- Fill from AH: the most the filler pays each = the agreed COD each minus this margin (COD postage, price moves while buying)
 O.FILL_MARGIN = 0.05
 local CLAIM_ST = { claimed = "claimed", sent = "sent", paid = "done", cancelled = "cancelled" }
+-- 4.21 P1.4: crafting commissions and materials barter ride the same signed "orders" update (d.craft, d.mat)
+local CRAFT_ST = { open = "open", taken = "taken", crafted = "crafted", delivered = "delivered" }
+local MAT_ST = { open = "open", accepted = "accepted", done = "done", cancelled = "cancelled" }
+local CRAFT_WORD = { open = L["open"], taken = L["taken"], crafted = L["crafted"], delivered = L["delivered"] }
+local MAT_WORD = { open = L["open"], accepted = L["accepted"], done = L["done"], cancelled = L["cancelled"] }
+-- the wire drops entries with invalid notes or gives: strip what it cannot carry (control chars, pipes), truncate
+local function notetext(v)
+    if type(v) ~= "string" then return nil end
+    local s = v:gsub("[%c]", ""):gsub("|", "")
+    s = s:sub(1, 200)
+    return s ~= "" and s or nil
+end
+local function prefName(v)
+    if type(v) ~= "string" then return nil end
+    local s = (v:gsub("[%c]", ""):gsub("|", "")):gsub("^%s+", ""):gsub("%s+$", "")
+    s = s:sub(1, 48)
+    return s ~= "" and s or nil
+end
 -- cl {"id:Name:qty:status:at:g", ...} (one string per claim; a comma-joined string from the first servers) -> {{ id, n, q, s, at,
 -- g = made in game }} (bad parts left out)
 local function claimsOf(cl)
@@ -464,17 +491,75 @@ function O.Synced()
     return out
 end
 
+-- 4.21 P1.4: the crafting commissions on the same signed update: d.craft rows { id, i = item (0: an enchant), q, by, at, st,
+-- e = enchant name, spellId, tip = copper, tk = taker, src, o = outbox id }. A row needs an item id or an enchant name and a known status.
+function O.CraftSynced()
+    local U = ns.Updates
+    local it = U and U.Get and U.Get("orders")
+    local items = type(it) == "table" and type(it.d) == "table" and type(it.d.craft) == "table" and it.d.craft or {}
+    local out = {}
+    for _, x in pairs(items) do
+        if type(x) == "table" and pint(x.id) and name(x.by) and CRAFT_ST[x.st] and uint(x.at) then
+            local i = uint(x.i) or 0
+            local e = nil
+            if i == 0 then e = (type(x.e) == "string" and x.e:match("^[%w '+:,.()%-]+$") and #x.e >= 2 and #x.e <= 80) and x.e or nil end
+            if i > 0 or e then
+                out[#out + 1] = { id = x.id, i = i, q = pint(x.q) or 1, by = name(x.by), at = x.at, st = x.st, e = e,
+                    tip = uint(x.tip), tk = type(x.tk) == "string" and x.tk or nil, src = x.src == "addon" and "addon" or nil,
+                    o = oidOk(x.o) and x.o or nil, spellId = uint(x.spellId) }
+            end
+        end
+    end
+    table.sort(out, function(a, b) return a.id > b.id end)
+    return out
+end
+
+-- the materials barter offers on the same signed update: d.mat rows { id, i, q, p = copper each, g = "id:qty,id:qty" also wanted,
+-- by, at, st, acc = acceptor, pi = the offer this counters, src, o }. A row needs an item, a quantity and a name.
+function O.MatSynced()
+    local U = ns.Updates
+    local it = U and U.Get and U.Get("orders")
+    local items = type(it) == "table" and type(it.d) == "table" and type(it.d.mat) == "table" and it.d.mat or {}
+    local out = {}
+    for _, x in pairs(items) do
+        if type(x) == "table" and pint(x.id) and pint(x.i) and pint(x.q) and name(x.by) and MAT_ST[x.st] and uint(x.at) then
+            local gives = {}
+            if type(x.g) == "string" then
+                for id, q in x.g:gmatch("(%d+):(%d+)") do
+                    local i2, q2 = tonumber(id), tonumber(q)
+                    if i2 and q2 and q2 > 0 and #gives < 5 then gives[#gives + 1] = { id = i2, qty = q2 } end
+                end
+            end
+            out[#out + 1] = { id = x.id, i = x.i, q = x.q, p = uint(x.p), gives = gives, by = name(x.by), at = x.at, st = x.st,
+                acc = type(x.acc) == "string" and x.acc or nil, pi = uint(x.pi) or 0, src = x.src == "addon" and "addon" or nil,
+                o = oidOk(x.o) and x.o or nil }
+        end
+    end
+    table.sort(out, function(a, b) return a.id > b.id end)
+    return out
+end
+
 -- drop outbox entries the list shows (or 7 days old); mark the ones TorporSync says were stored (up) or refused (refused = reason)
 function O.Reconcile(t)
     t = t or wall()
     local seen, said = {}, {}
     local got, gone, buying = {}, {}, {} -- claim id -> its status now; cancelled order ids; "order:item" -> the line is buying on AH
+    local craftSt, matSt, countered = {}, {}, {} -- craft id -> status; mat id -> status; mat id -> a counter to it is listed
     for _, r in ipairs(O.Synced()) do
         if r.o then seen[r.o] = true end
         for c in r.co:gmatch("%w+") do seen[c] = true end
         for _, c in ipairs(r.claims) do got[c.id] = c.s end
         if r.st == "cancelled" then gone[r.id] = true end
         buying[r.id .. ":" .. r.i] = r.st == "buying"
+    end
+    for _, r in ipairs(O.CraftSynced()) do
+        if r.o then seen[r.o] = true end
+        craftSt[r.id] = r.st
+    end
+    for _, r in ipairs(O.MatSynced()) do
+        if r.o then seen[r.o] = true end
+        matSt[r.id] = r.st
+        if r.pi > 0 then countered[r.pi] = true end
     end
     local s = _G.TorporSimSync
     for _, a in ipairs(type(s) == "table" and type(s.acked) == "table" and s.acked or {}) do
@@ -486,9 +571,14 @@ function O.Reconcile(t)
     end
     local ob = outbox()
     for oid, e in pairs(ob) do
-        -- an Unclaim is done once stored: the list never shows cancelled claims
+        -- an Unclaim is done once stored: the list never shows cancelled claims; a commission/offer update is done once the server
+        -- lists it with that status (or, for a counter, once any counter to my offer is listed)
         if type(e) == "table" and ((e.kind == "status" and (got[e.claimId] == e.status or (e.status == "cancelled" and said[oid] == true)))
-            or (e.kind == "cancel" and gone[e.orderId]) or (e.kind == "selfbuy" and buying[tostring(e.orderId) .. ":" .. tostring(e.itemId)] == (e.on ~= false))) then seen[oid] = true end
+            or (e.kind == "cancel" and gone[e.orderId]) or (e.kind == "selfbuy" and buying[tostring(e.orderId) .. ":" .. tostring(e.itemId)] == (e.on ~= false))
+            or (e.kind == "craftstatus" and craftSt[e.orderId] == e.status)
+            or (e.kind == "matdone" and matSt[e.orderId] == "done") or (e.kind == "mataccept" and matSt[e.orderId] == "accepted")
+            or (e.kind == "matcancel" and matSt[e.orderId] == "cancelled")
+            or (e.kind == "matcounter" and countered[e.orderId])) then seen[oid] = true end
     end
     for oid, e in pairs(ob) do
         -- stored but not listed a day later (closed, cancelled, or past the list's 40 rows): done, it no longer holds an outbox place
@@ -503,6 +593,26 @@ local function sig(e)
     if e.kind == "status" then return "s" .. tostring(e.claimId) .. ":" .. tostring(e.status) end
     if e.kind == "cancel" then return "x" .. tostring(e.orderId) end
     if e.kind == "selfbuy" then return "b" .. tostring(e.orderId) .. ":" .. tostring(e.itemId) .. ":" .. tostring(e.on) end
+    if e.kind == "craft" then
+        return "f" .. e.sub .. ":" .. (e.enchant and ((e.enchant.spellId and ("s" .. e.enchant.spellId)) or e.enchant.name) or tostring(e.itemId))
+            .. ":" .. tostring(e.qty) .. ":" .. tostring(e.tip) .. ":" .. tostring(e.note)
+    end
+    if e.kind == "craftstatus" then return "F" .. tostring(e.orderId) .. ":" .. tostring(e.status) end
+    if e.kind == "mat" then
+        local g = {}
+        for _, x in ipairs(e.gives or {}) do g[#g + 1] = x.itemId .. "x" .. x.qty end
+        table.sort(g)
+        return "m" .. tostring(e.itemId) .. ":" .. tostring(e.qty) .. ":" .. tostring(e.copperEach) .. ":" .. table.concat(g, ",") .. ":" .. tostring(e.preferred) .. ":" .. tostring(e.note)
+    end
+    if e.kind == "matcounter" then
+        local g = {}
+        for _, x in ipairs(e.gives or {}) do g[#g + 1] = x.itemId .. "x" .. x.qty end
+        table.sort(g)
+        return "M" .. tostring(e.orderId) .. ":" .. tostring(e.copperEach) .. ":" .. table.concat(g, ",") .. ":" .. tostring(e.preferred) .. ":" .. tostring(e.note)
+    end
+    if e.kind == "mataccept" then return "a" .. tostring(e.orderId) end
+    if e.kind == "matdone" then return "d" .. tostring(e.orderId) end
+    if e.kind == "matcancel" then return "k" .. tostring(e.orderId) end
     local t = {}
     for _, l in ipairs(e.lines or {}) do t[#t + 1] = l.itemId .. "x" .. l.qty .. "@" .. tostring(l.price) end
     table.sort(t)
@@ -604,6 +714,133 @@ function O.PrepareCOD(r, c)
     if not st then say("TorporSim: no stacks of exactly %d %s in your bags: split a stack first", c.q, itemName(r.i)); return false end
     local each = tonumber(c.p) or tonumber(r.p) or 0
     return X.FillMail({ to = to, subject = string.format(L["Guild order #%d"], r.id), items = st, money = 0, cod = each * c.q })
+end
+
+-- 4.21 P1.4: crafting commissions. spec = { sub = "craft" | "gather" | "enchant" (default "craft"), itemId, qty, tip, note,
+-- enchant = { name, spellId } } -> oid | nil, error. The server validates again (gather item ids are its own list); the same
+-- commission still waiting is not queued twice. There is no cancelled status: only the taker releases a commission back to open.
+function O.CraftOrder(spec)
+    spec = type(spec) == "table" and spec or {}
+    local who = me()
+    if type(who) ~= "string" or who == "" then return nil, L["No character name yet"] end
+    local sub = spec.sub == nil and "craft" or spec.sub
+    if sub ~= "craft" and sub ~= "gather" and sub ~= "enchant" then return nil, string.format(L["Unknown commission kind: %s"], tostring(spec.sub)) end
+    local e = { kind = "craft", char = who, sub = sub }
+    if sub == "enchant" then
+        local en = type(spec.enchant) == "table" and spec.enchant or {}
+        local nm = type(en.name) == "string" and en.name:match("^[%w '+:,.()%-]+$") or nil
+        if not (nm and #nm >= 2 and #nm <= 80) then return nil, L["An enchant needs a name (2-80 characters, letters, numbers, spaces and '+:,.()'- only)"] end
+        e.enchant = { name = nm, spellId = (uint(en.spellId) and en.spellId <= 1e7) and en.spellId or nil }
+    else
+        local id = pint(spec.itemId)
+        if not (id and id <= 1e7) then return nil, L["A commission needs an item (1-10000000)"] end
+        e.itemId = id
+    end
+    local q = spec.qty == nil and 1 or spec.qty
+    if not (pint(q) and q <= 1000) then return nil, L["Quantity 1-1000"] end
+    e.qty = q
+    local tip = uint(spec.tip)
+    if tip and tip > PRICE_MAX then return nil, string.format(L["Tip at most %s"], money(PRICE_MAX)) end
+    if tip then e.tip = tip end
+    local note = notetext(spec.note)
+    if note then e.note = note end
+    local oid, how = O.Queue(e)
+    if oid and how ~= "dupe" then say("TorporSim: commission queued: TorporSync sends it to aggro.torpor.dk after your next /reload or logout") end
+    return oid, how
+end
+-- "Take it" / "Mark crafted" / "Release": a commission's status. r = a CraftSynced row.
+function O.SetCraftStatus(r, st)
+    local who = me()
+    if type(r) ~= "table" or not pint(r.id) or not CRAFT_ST[st] or type(who) ~= "string" or who == "" then return nil, L["No such commission"] end
+    local oid, how = O.Queue({ kind = "craftstatus", char = who, orderId = r.id, status = st })
+    if oid and how ~= "dupe" then say("TorporSim: commission update queued: TorporSync sends it to aggro.torpor.dk after your next /reload or logout") end
+    return oid, how
+end
+-- "Prepare craft mail" at the mailbox: the commissioned item to the requester, COD = the tip (an enchant needs no mail)
+function O.PrepareCraftMail(r)
+    local X = ns.Transfer
+    if not (X and X.FillMail and X.StacksFor and X.atMail and type(r) == "table" and pint(r.i) and r.i > 0) then return false end
+    local to, known = rosterName(r.by)
+    if not known then say("TorporSim: %s is not in your guild roster: open the guild window once, then try again", tostring(r.by)); return false end
+    local st = X.StacksFor(r.i, r.q or 1)
+    if not st then say("TorporSim: no stacks of exactly %d %s in your bags: split a stack first", r.q or 1, itemName(r.i)); return false end
+    return X.FillMail({ to = to, subject = string.format(L["Guild commission #%d"], r.id or 0), items = st, money = 0, cod = uint(r.tip) or 0 })
+end
+-- materials barter: I offer items at a price each, optionally naming what I also want (gives) and a preferred acceptor.
+-- spec = { itemId, qty, copperEach, gives = { { itemId, qty } }, preferred, note } -> oid | nil, error
+function O.MatOffer(spec)
+    spec = type(spec) == "table" and spec or {}
+    local who = me()
+    if type(who) ~= "string" or who == "" then return nil, L["No character name yet"] end
+    local id = pint(spec.itemId)
+    if not (id and id <= 1e7) then return nil, L["An offer needs an item (1-10000000)"] end
+    local q = spec.qty == nil and 1 or spec.qty
+    if not (pint(q) and q <= 1000) then return nil, L["Quantity 1-1000"] end
+    local p = uint(spec.copperEach)
+    if p and p > MAX_COPPER then return nil, string.format(L["Price at most %s each"], money(MAX_COPPER)) end
+    local e = { kind = "mat", char = who, itemId = id, qty = q }
+    if p then e.copperEach = p end
+    if type(spec.gives) == "table" then
+        if #spec.gives > 5 then return nil, L["At most 5 give items"] end
+        for _, g in ipairs(spec.gives) do
+            local gi, gq = type(g) == "table" and pint(g.itemId) or nil, type(g) == "table" and pint(g.qty) or nil
+            if not (gi and gq and gq <= MAX_QTY) then return nil, L["Every give item needs an id and a quantity"] end
+            e.gives = e.gives or {}
+            e.gives[#e.gives + 1] = { itemId = gi, qty = gq }
+        end
+    end
+    local pref = prefName(spec.preferred)
+    if pref then e.preferred = pref end
+    local note = notetext(spec.note)
+    if note then e.note = note end
+    return O.Queue(e)
+end
+local function matResp(kind, r)
+    local who = me()
+    if type(r) ~= "table" or not pint(r.id) or type(who) ~= "string" or who == "" then return nil, L["No such offer"] end
+    local oid, how = O.Queue({ kind = kind, char = who, orderId = r.id })
+    if oid and how ~= "dupe" then say("TorporSim: offer update queued: TorporSync sends it to aggro.torpor.dk after your next /reload or logout") end
+    return oid, how
+end
+function O.MatAccept(r) return matResp("mataccept", r) end
+function O.MatDone(r) return matResp("matdone", r) end
+function O.MatCancel(r) return matResp("matcancel", r) end
+-- a counter-offer to someone's materials offer: my price (or my gives), optionally a preferred acceptor
+function O.MatCounter(r, spec)
+    spec = type(spec) == "table" and spec or {}
+    local who = me()
+    if type(r) ~= "table" or not pint(r.id) or type(who) ~= "string" or who == "" then return nil, L["No such offer"] end
+    local p = uint(spec.copperEach)
+    if p and p > MAX_COPPER then return nil, string.format(L["Price at most %s each"], money(MAX_COPPER)) end
+    local gs = nil
+    if type(spec.gives) == "table" then
+        if #spec.gives > 5 then return nil, L["At most 5 give items"] end
+        for _, g in ipairs(spec.gives) do
+            local gi, gq = type(g) == "table" and pint(g.itemId) or nil, type(g) == "table" and pint(g.qty) or nil
+            if not (gi and gq and gq <= MAX_QTY) then return nil, L["Every give item needs an id and a quantity"] end
+            gs = gs or {}
+            gs[#gs + 1] = { itemId = gi, qty = gq }
+        end
+    end
+    if not (p or gs) then return nil, L["A counter needs a price or give items"] end
+    local e = { kind = "matcounter", char = who, orderId = r.id }
+    if p then e.copperEach = p end
+    if gs then e.gives = gs end
+    local pref = prefName(spec.preferred)
+    if pref then e.preferred = pref end
+    local note = notetext(spec.note)
+    if note then e.note = note end
+    return O.Queue(e)
+end
+-- "Prepare materials mail" at the mailbox: the offered item to the acceptor, COD = price x qty
+function O.PrepareMatMail(r)
+    local X = ns.Transfer
+    if not (X and X.FillMail and X.StacksForMany and X.atMail and type(r) == "table" and pint(r.i) and pint(r.q)) then return false end
+    local to, known = rosterName(r.acc or "")
+    if not known then say("TorporSim: %s is not in your guild roster: open the guild window once, then try again", tostring(r.acc)); return false end
+    local st = X.StacksForMany({ { id = r.i, qty = r.q } })
+    if not st then say("TorporSim: no stacks of exactly %d %s in your bags: split a stack first", r.q, itemName(r.i)); return false end
+    return X.FillMail({ to = to, subject = string.format(L["Materials offer #%d"], r.id or 0), items = st, money = 0, cod = (uint(r.p) or 0) * r.q })
 end
 -- "Order a kit": a draft of the kit's lines for this character (quantities editable; prices left to the server: market + cap %)
 function O.OrderKit(kit, tier)
@@ -892,6 +1129,81 @@ function O.GuildRows(filter, t)
         out[#out + 1] = { kind = "guild", r = r, text = text .. " · " .. ago(r.at, t), right = table.concat(right, " · "), a = a, b = b, c = c3, line = line }
     end
     if #rows == 0 then out[#out + 1] = { text = filter == "all" and L["  No open guild orders (or no synced list yet: TorporSync brings it)"] or L["  None for this filter"], right = "" } end
+    -- 4.21 P1.4: crafting commissions on the same signed update
+    local crows = {}
+    for _, r in ipairs(O.CraftSynced()) do
+        if filter ~= "mine" or isMe(r.by) or (r.tk and isMe(r.tk)) then crows[#crows + 1] = r end
+    end
+    out[#out + 1] = { head = true, text = string.format(L["Crafting commissions (%d)"], #crows), right = L["from aggro.torpor.dk, as of your last /reload"] }
+    for _, r in ipairs(crows) do
+        local mine = isMe(r.by) or (r.tk and isMe(r.tk))
+        local a, b = nil, nil
+        if r.st == "open" and not mine then
+            a = { L["Take it"], function() return O.SetCraftStatus(r, "taken") end, L["You take the commission; "] .. UP }
+        elseif r.st == "taken" and isMe(r.tk) then
+            a = { L["Mark crafted"], function() return O.SetCraftStatus(r, "crafted") end, L["Crafted: the requester marks it delivered after your mail; "] .. UP }
+            b = { L["Release"], function() return O.SetCraftStatus(r, "open") end, L["Give the commission back: it is open to others again; "] .. UP }
+        elseif r.st == "crafted" and isMe(r.tk) then
+            a = { L["Prepare craft mail"], function() return O.PrepareCraftMail(r) end, L["Fills the send form: the item, COD = the tip; you press Send"] }
+        elseif r.st == "crafted" and isMe(r.by) then
+            a = { L["Mark delivered"], function() return O.SetCraftStatus(r, "delivered") end, L["You got it in the mail: closes the commission; "] .. UP }
+        end
+        local rt = ago(r.at, t)
+        if r.tip and r.tip > 0 then rt = string.format(L["tip %s"], money(r.tip)) .. " · " .. rt end
+        out[#out + 1] = { kind = "commission", r = r, text = string.format(L["  %d x %s for %s · %s · %s"], r.q, r.i > 0 and itemName(r.i) or (r.e or L["an enchant"]), r.by, CRAFT_WORD[r.st] or r.st, rt),
+            right = rt, a = a, b = b }
+    end
+    -- 4.21 P1.4: materials barter offers on the same signed update
+    local mrows = {}
+    for _, r in ipairs(O.MatSynced()) do
+        if filter ~= "mine" or isMe(r.by) or (r.acc and isMe(r.acc)) then mrows[#mrows + 1] = r end
+    end
+    -- an accepted or done counter hides the offer it counters: it counts once
+    local superseded = {}
+    for _, r in ipairs(mrows) do if r.pi > 0 and (r.st == "accepted" or r.st == "done") then superseded[r.pi] = true end end
+    local shown = {}
+    for _, r in ipairs(mrows) do if not superseded[r.id] then shown[#shown + 1] = r end end
+    out[#out + 1] = { head = true, text = string.format(L["Materials barter (%d)"], #shown), right = L["from aggro.torpor.dk, as of your last /reload"] }
+    for _, r in ipairs(shown) do
+        local mine = isMe(r.by) or (r.acc and isMe(r.acc))
+        local a, b = nil, nil
+        if r.st == "open" and not mine then
+            a = { L["Accept"], function() return O.MatAccept(r) end, L["You accept: the items go by mail, COD = the price each; "] .. UP }
+            b = { L["Counter"], function() O.matDraft = { row = r, line = { qty = r.q, price = r.p or 0 } }; O.Changed() end, L["Opens a counter-offer: your price each, or give items"] }
+        elseif r.st == "open" and mine then
+            a = { L["Cancel"], function() return O.MatCancel(r) end, L["Cancels your offer; "] .. UP }
+        elseif r.st == "accepted" and mine then
+            a = { L["Mark done"], function() return O.MatDone(r) end, L["Delivered and paid: closes the offer; "] .. UP }
+            b = { L["Cancel"], function() return O.MatCancel(r) end, L["Cancels the accepted offer; "] .. UP }
+        end
+        local text = string.format(L["  %d x %s for %s · %s"], r.q, itemName(r.i), r.by, MAT_WORD[r.st] or r.st)
+        if #r.gives > 0 then
+            local g = {}
+            for _, x in ipairs(r.gives) do g[#g + 1] = string.format(L["%d x %s"], x.qty, itemName(x.id)) end
+            text = text .. " · " .. L["also wants"] .. " " .. table.concat(g, ", ")
+        end
+        if r.pi > 0 then text = text .. " · " .. string.format(L["counter to #%d"], r.pi) end
+        local rt = ago(r.at, t)
+        if r.p and r.p > 0 then rt = string.format(L["%s each"], money(r.p)) .. " · " .. rt end
+        out[#out + 1] = { kind = "barter", r = r, text = text .. " · " .. rt, right = rt, a = a, b = b }
+    end
+    -- the counter-offer draft: price each, kept across refreshes while the player types
+    local md = O.matDraft
+    if md and type(md.row) == "table" then
+        md.line = md.line or {}
+        md.line.qty = md.line.qty or md.row.q
+        md.line.price = md.line.price or md.row.p or 0
+        out[#out + 1] = { head = true, text = L["Counter offer"] .. " #" .. tostring(md.row.id), right = L["price each; Enter to keep"] }
+        out[#out + 1] = { kind = "draft", line = md.line, text = "  " .. itemName(md.row.i) .. " · " .. string.format(L["counter to #%s"], tostring(md.row.id)),
+            right = string.format(L["%d x %s at %s each"], md.line.qty, itemName(md.row.i), money(md.line.price)) }
+        out[#out + 1] = { kind = "draftEnd", text = "", right = "", a = { L["Send counter"], function()
+            local d2 = O.matDraft
+            if not (d2 and type(d2.row) == "table") then return end
+            O.MatCounter(d2.row, { copperEach = (d2.line or {}).price or 0 })
+            O.matDraft = nil; O.Changed()
+        end, L["Queues the counter: TorporSync sends it to aggro.torpor.dk after your next /reload or logout"] },
+            b = { L["Discard"], function() O.matDraft = nil; O.Changed() end } }
+    end
     local keys = {}
     for oid, e in pairs(outbox()) do if type(e) == "table" then keys[#keys + 1] = oid end end
     table.sort(keys, function(a, b) return (tonumber(outbox()[a].t) or 0) < (tonumber(outbox()[b].t) or 0) end)
@@ -905,6 +1217,19 @@ function O.GuildRows(filter, t)
         elseif e.kind == "cancel" then what = string.format(L["  Cancel order #%s"], tostring(e.orderId))
         elseif e.kind == "selfbuy" then
             what = string.format(e.on == false and L["  Back to the guild: order #%s, %s"] or L["  Buy on AH myself: order #%s, %s"], tostring(e.orderId), itemName(tonumber(e.itemId) or 0))
+        elseif e.kind == "craft" then
+            what = string.format(L["  Craft commission: %s x %s%s"], tostring(e.qty), e.enchant and e.enchant.name or itemName(tonumber(e.itemId) or 0),
+                e.tip and e.tip > 0 and (" (tip " .. money(e.tip) .. ")") or "")
+        elseif e.kind == "craftstatus" then
+            what = string.format(L["  Commission #%s: %s"], tostring(e.orderId), CRAFT_WORD[e.status] or tostring(e.status))
+        elseif e.kind == "mat" then
+            what = string.format(L["  Materials offer: %s x %s%s"], tostring(e.qty), itemName(tonumber(e.itemId) or 0),
+                e.copperEach and e.copperEach > 0 and (" at " .. money(e.copperEach) .. " each") or "")
+        elseif e.kind == "mataccept" then what = string.format(L["  Accept offer #%s"], tostring(e.orderId))
+        elseif e.kind == "matdone" then what = string.format(L["  Mark done: offer #%s"], tostring(e.orderId))
+        elseif e.kind == "matcancel" then what = string.format(L["  Cancel offer #%s"], tostring(e.orderId))
+        elseif e.kind == "matcounter" then
+            what = string.format(L["  Counter to offer #%s%s"], tostring(e.orderId), e.copperEach and e.copperEach > 0 and (" at " .. money(e.copperEach) .. " each") or "")
         else
             local p = {}
             for _, l in ipairs(type(e.lines) == "table" and e.lines or {}) do p[#p + 1] = string.format("%d x %s at %s", l.qty, itemName(l.itemId), l.price and money(l.price) or L["market + cap"]) end
@@ -935,6 +1260,31 @@ function O.Notify()
                 keep[c.id] = c.s
                 notice(c.s == "claimed" and string.format(L["%s will make your %s"], c.n, itemName(r.i)) or string.format(L["%s sent your %s: check your mail"], c.n, itemName(r.i)))
             end
+        end
+    end
+    -- 4.21 P1.4: commission and barter news: my commission taken / delivered, my offer accepted, a counter to my offer
+    local mineMat = {}
+    for _, r in ipairs(O.MatSynced()) do if isMe(r.by) then mineMat[r.id] = true end end
+    for _, r in ipairs(O.CraftSynced()) do
+        local key = "c" .. r.id
+        keep[key] = seen[key]
+        if isMe(r.by) and (r.st == "taken" or r.st == "delivered") and seen[key] ~= r.st then
+            keep[key] = r.st
+            notice(string.format(r.st == "taken" and L["%s took your commission"] or L["%s delivered your commission: check your mail"], r.tk or L["Someone"]))
+        end
+    end
+    for _, r in ipairs(O.MatSynced()) do
+        local key = "m" .. r.id
+        keep[key] = seen[key]
+        if isMe(r.by) and r.st == "accepted" and seen[key] ~= "accepted" then
+            keep[key] = "accepted"
+            notice(string.format(L["%s accepted your materials offer"], r.acc or L["Someone"]))
+        end
+        local M = "M" .. r.id
+        keep[M] = seen[M]
+        if r.pi > 0 and mineMat[r.pi] and r.st == "open" and seen[M] ~= "open" then
+            keep[M] = "open"
+            notice(string.format(L["%s countered your materials offer"], r.by))
         end
     end
     if more > 0 then told = 0; notice(string.format(L["and %d more news on your orders (Orders tab)"], more)) end

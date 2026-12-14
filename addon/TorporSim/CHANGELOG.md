@@ -1,5 +1,24 @@
 # TorporSim changelog
 
+## 4.22.0 (2026-12-14)
+No TorporSync update needed (still 0.5.0), and no addon re-download: 4.22 updates the site and the guild data, and both install themselves.
+
+- Test, QA and placeholder items ("Ring of Critical Testing", "90 Epic Rogue Cap", "[PH]" gear) no longer appear in the sim database, upgrade recommendations, top-10 lists, BoE lists or any derived pack: 364 fake items filtered out by one switch, and re-scanning the server can no longer bring them back.
+- Levelling route guides are rebuilt from the new AI dataset for both factions 1-60: raid-scrubbed (no raids that are not on Forever), with more recovered waypoints and cleaner step text. They arrive with the guild data update.
+
+## 4.21.0 (2026-12-14)
+Update TorporSync to 0.5.0 together with this version. After installing, restart the game once (not just /reload).
+
+- The group finder is a real window now: a two-pane board (960x580) with a category bar, your groups and players on the left, and five tabs on the right (groups, players, marks, whispers, stars). Refresh and search work without consent; leader and member rows come through as-is.
+- Guild tabs for the new server data: LFG board, guild bingo card, reputation race and class war, yearbook milestones, loot council awards with the tank priority list, and a read-only Me card with your playstyle and mount goal ticks from the site.
+- Crafting commissions and materials barter deals sync both ways: order from the guild with a price, claim what you craft, fill from the AH, prepare the COD mail; Trade "Load Guild Deal" checks agreed prices for raid orders, kits and barter alike.
+- The world map is one map: your arrow stays visible across continent and stitched maps (and pins at the entrance while you are inside an instance), undiscovered subzones get outlined tints with a hover name, and live ships, trams and airships show countdowns with dock-to-dock jumps and two-click flight-master route previews. The site's #/map carries the same schedule maths.
+- Dungeon cockpit: your position solver in the four-tier dungeon map window with floor tabs, route pins and party dots, plus the in-run run cockpit (banner, lockout pill, boss rows, telemetry, quest and roll drawers).
+- Market and prices: listed quantities on the AH sub-chart, thinned daily price history with quantities for both houses, gold-seller clamps and the EU PvP price backfill.
+- 42 holiday themes (the named wago Holidays.csv entries plus DK, UK and PL national days) with 30 particle textures generated in code, on the addon and the site.
+- Leveling consumables, Darkmoon ticket calculator, sleeping bag tracker, enchant stack and bag-slot ROI on both addon and site; the #/me page exports cooldowns, mail expiry and BiS run-next.
+- Runs on plain Lua 5.1 as well as LuaJIT: the bit shim, nonce randomness and the perf gates are interpreter-scaled, and the whole suite (5158 tests) is green on both.
+
 ## 4.20.2 (2026-12-12)
 No TorporSync update needed (still 0.4.2). After installing, restart the game once (not just /reload).
 

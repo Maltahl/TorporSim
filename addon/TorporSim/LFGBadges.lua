@@ -128,8 +128,9 @@ function LB.Chips(name)
         if ids[1] and _G.GetItemIcon then ic = pc(_G.GetItemIcon, ids[1]) end
         out[#out + 1] = { kind = "bis", text = "drops your BiS (" .. n .. ")", icon = ic, tip = "Summed gain of your missing BiS picks here: " .. string.format("%.0f", g) }
     end
-    local d, J = data(), ns.Journal
-    local dm = d and J and J.DungeonMap and pc(J.DungeonMap, inst.n, d.floors)
+    local J, GD = ns.Journal, ns.GD
+    local fl = GD and GD.Floors and GD.Floors()
+    local dm = J and J.DungeonMap and fl and pc(J.DungeonMap, inst.n, fl)
     local r = type(dm) == "table" and dm.routes and dm.routes[1]
     if r and type(r.steps) == "table" and #r.steps > 0 then
         out[#out + 1] = { kind = "route", text = "Route " .. #r.steps .. " steps", icon = LB.ICON_ROUTE, tip = tostring(r.name or "route") }

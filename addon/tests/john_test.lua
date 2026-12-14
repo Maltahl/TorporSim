@@ -880,7 +880,7 @@ T.test_source_confidence_pills = wrap(function()
     local o = { slots = {} }
     local ns = winSetup(o)
     local J, TL, TH = ns.John, ns.Tools, ns.Theme
-    eq(TH.Confidence("verified"), "|cff4CC26A[Verified]|r"); eq(TH.Confidence("guild"), "|cffF0B938[Guild measured]|r"); eq(TH.Confidence("ai"), "|cff9AA0AD[AI]|r")
+    eq(TH.Confidence("verified"), "|cff4CC26A[Verified 1.60.1]|r"); eq(TH.Confidence("guild"), "|cffF0B938[Guild Measured]|r"); eq(TH.Confidence("ai"), "|cff9AA0AD[AI Free-Form]|r")
     eq(TH.Confidence("|cffff0000x|r"), "", "an unknown value is never echoed"); eq(TH.Confidence(nil), "")
     for _, k in ipairs({ "verified", "guild", "ai" }) do assert(not TH.Confidence(k):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):find("[\128-\255]"), "ASCII only") end
     J.Open()
@@ -892,7 +892,7 @@ T.test_source_confidence_pills = wrap(function()
     local a = J.Answers()
     eq(a[1].conf, "verified"); eq(a[2].conf, "guild"); eq(a[3].conf, nil, "unknown value dropped"); eq(a[4].conf, "ai")
     local t = J.win.body.text
-    assert(t:find("[Verified]", 1, true) and t:find("[Guild measured]", 1, true) and t:find("[AI]", 1, true), t)
+    assert(t:find("[Verified 1.60.1]", 1, true) and t:find("[Guild Measured]", 1, true) and t:find("[AI Free-Form]", 1, true), t)
     assert(not t:find("script", 1, true))
     eq(TL.reg["john.sources"].kind, "read")
     local r = TL.Call("john.sources", {}).r

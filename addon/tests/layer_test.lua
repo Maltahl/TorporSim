@@ -1,5 +1,5 @@
 -- Layer.lua (F051): layer hint from creature GUID field 5, pinning, invalidation, the "changed layer" note, the guild beacon (Comm
--- kind "L"), "same layer" in the call banner and map tooltip, and the ask-for-invite / summon / portal whisper (edit box only).
+-- kind "E"), "same layer" in the call banner and map tooltip, and the ask-for-invite / summon / portal whisper (edit box only).
 -- Spec: wow-forever-cleanroom/specs/world-buff-layer-timers.md §4.10-14 + §6. Units, GUIDs, timers and the roster are fakes.
 local F = dofile((debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$") or ".") .. "/comm_fixture.lua")
 local T = {}
@@ -118,11 +118,11 @@ end
 function T.test_same_layer_only_on_equal_fresh()
     local ns, L = setup()
     mob("target", G1); L.Sample("target")
-    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("L", "abcd1111", "1;5678;1429;" .. (F.NOW - 120))[1], "GUILD", "Alice-Realm")
+    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("E", "abcd1111", "1;5678;1429;" .. (F.NOW - 120))[1], "GUILD", "Alice-Realm")
     eq(L.Same("Alice-Realm"), true, "equal, 2 min ago, same zone")
-    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("L", "abcd2222", "1;9999;1429;" .. F.NOW)[1], "GUILD", "Bob-Realm")
+    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("E", "abcd2222", "1;9999;1429;" .. F.NOW)[1], "GUILD", "Bob-Realm")
     eq(L.Same("Bob-Realm"), nil, "unequal keys: no layer text at all")
-    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("L", "abcd3333", "1;5678;1430;" .. F.NOW)[1], "GUILD", "Cy-Realm")
+    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("E", "abcd3333", "1;5678;1430;" .. F.NOW)[1], "GUILD", "Cy-Realm")
     eq(L.Same("Cy-Realm"), nil, "other zone")
     eq(L.Same("Nobody-Realm"), nil)
     eq(L.Label("Bob-Realm"), "", "never 'different layer'")
@@ -133,7 +133,7 @@ function T.test_beacon_sends_on_new_key_and_needs_consent()
     local ns, L = setup()
     ns.Consent.Set("position", false)
     mob("target", G1); L.Sample("target"); ns.Comm.Pump()
-    local function lframes() local n = 0; for _, s in ipairs(F.sent) do if s:find("^1|L|") then n = n + 1 end end; return n end
+    local function lframes() local n = 0; for _, s in ipairs(F.sent) do if s:find("^1|E|") then n = n + 1 end end; return n end
     eq(lframes(), 0, "no consent, no frame")
     ns.Consent.Set("position", true)
     L.OnEvent("GROUP_JOINED"); advance(2.6); ns.Comm.Pump()
@@ -145,7 +145,7 @@ end
 function T.test_call_banner_line_shows_same_layer()
     local ns, L = setup()
     mob("target", G1); L.Sample("target")
-    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("L", "abcd1111", "1;5678;1429;" .. F.NOW)[1], "GUILD", "Alice-Realm")
+    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("E", "abcd1111", "1;5678;1429;" .. F.NOW)[1], "GUILD", "Alice-Realm")
     ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("C", "abcd4444", "1;abcd4444;" .. F.NOW .. ";1429;50.0;50.0;Defend Goldshire")[1], "GUILD", "Alice-Realm")
     local c = assert(ns.Calls.Pick(F.NOW))
     assert(ns.Calls.Line(c, F.NOW):find("same layer", 1, true), ns.Calls.Line(c, F.NOW))
@@ -197,7 +197,7 @@ end
 function T.test_map_dot_tooltip_line_and_position_tick_beacon()
     local ns, L = setup()
     mob("target", G1); L.Sample("target")
-    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("L", "abcd1111", "1;5678;1429;" .. F.NOW)[1], "GUILD", "Alice-Realm")
+    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("E", "abcd1111", "1;5678;1429;" .. F.NOW)[1], "GUILD", "Alice-Realm")
     eq(ns.Positions.LayerLine({ who = "Alice-Realm" }), "same layer")
     eq(ns.Positions.LayerLine({ who = "Bob-Realm" }), nil)
     local called = 0; L.Beacon = function() called = called + 1 end
@@ -229,7 +229,7 @@ function T.test_map_dots_draw_on_our_map_host()
     host:Show()
     ns.MapHost = function() return host end
     mob("target", G1); L.Sample("target")
-    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("L", "abcd1111", "1;5678;1429;" .. F.NOW)[1], "GUILD", "Alice-Realm")
+    ns.Comm.OnAddonMsg("TorporSim", ns.Codec.Frames("E", "abcd1111", "1;5678;1429;" .. F.NOW)[1], "GUILD", "Alice-Realm")
     local P = ns.Positions
     P.drawn = true
     P.Store("Alice-Realm", { t = _G.time(), src = "addon", mode = "m", m = 1453, x = 4200, y = 6500, zone = "Elwynn Forest" })
