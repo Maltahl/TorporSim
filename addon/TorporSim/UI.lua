@@ -179,9 +179,72 @@ local function buildExport(o)
 end
 UI.ExportString = buildExport
 
+-- 4.22.2 (adopted from NaowhForever 2.1.5): an edit box draws nothing once its text is long enough (44 KB came
+-- up empty, 11 KB shows). Long strings are split into <= 10 KB parts and shown one part at a time with
+-- Previous/Next navigation; each part is copied with Ctrl+A + Ctrl+C and pasted after the previous one.
+-- Parts always concatenate back to the original text: line separators travel inside the parts, so blank lines
+-- survive at the start and at flush boundaries (review r3 nit 1). A single oversized line hard-splits at the
+-- byte cap (TorporSim exports are one-line TSIM-CHAR1 strings).
+local COPY_PART_BYTES = 10000
+local exportParts, exportPart = { "" }, 1
+
+function UI.CopyParts(text)
+  text = text or ""
+  if #text <= COPY_PART_BYTES then return { text } end
+  local parts = {}
+  local function rest(s) -- hard-split an oversized run; the tail (<= cap) stays in cur for the next part
+    local function isCont(b) return b ~= nil and b >= 0x80 and b < 0xC0 end
+    while #s > COPY_PART_BYTES do
+      -- back off to a character boundary so a multi-byte UTF-8 char is never cut in half
+      local c = COPY_PART_BYTES
+      while c > 0 and isCont(s:byte(c + 1)) do c = c - 1 end
+      if c == 0 then c = COPY_PART_BYTES end -- degenerate window of continuation bytes only
+      parts[#parts + 1] = s:sub(1, c)
+      s = s:sub(c + 1)
+    end
+    return s
+  end
+  local cur = ""
+  local lines = {}
+  for line in (text .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
+  for i, line in ipairs(lines) do
+    -- the separator travels inside the line (every line but the last carries its "\n"), so plain
+    -- concatenation of the parts rebuilds the text byte for byte: blank lines survive everywhere
+    if i < #lines then line = line .. "\n" end
+    if #line > COPY_PART_BYTES then
+      if cur ~= "" then parts[#parts + 1] = cur; cur = "" end
+      cur = rest(line)
+    elseif cur ~= "" and #cur + #line > COPY_PART_BYTES then
+      parts[#parts + 1] = cur; cur = line
+    else
+      cur = cur .. line
+    end
+  end
+  if cur ~= "" then parts[#parts + 1] = cur end
+  return parts
+end
+
+local function showExportPart()
+  UI.edit:SetText(exportParts[exportPart] or "")
+  UI.edit:SetFocus(); UI.edit:HighlightText()
+  local n = #exportParts
+  if n > 1 then
+    UI.hint:SetText((L["Part %d of %d: Ctrl+A, Ctrl+C to copy each part"]):format(exportPart, n))
+    if UI.hintNav then UI.hintNav() end
+    if UI.partPrev then
+      if exportPart > 1 then UI.partPrev:Show() else UI.partPrev:Hide() end
+      if exportPart < n then UI.partNext:Show() else UI.partNext:Hide() end
+    end
+  elseif UI.partPrev then
+    UI.partPrev:Hide(); UI.partNext:Hide()
+    if UI.hintFull then UI.hintFull() end
+  end
+end
+
 local function exportNow()
   setMode("export"); setStatus("", 1, 1, 1)
-  UI.edit:SetText(buildExport()); UI.edit:SetFocus(); UI.edit:HighlightText()
+  exportParts = UI.CopyParts(buildExport()); exportPart = 1
+  showExportPart()
 end
 
 local function checkbox(parent, label, x, y, get, set)
@@ -220,6 +283,24 @@ local function buildIO(pane)
 
   UI.hint = T.Text(pane, "", T.C.muted)
   UI.hint:SetPoint("LEFT", mi, "RIGHT", 10, 0); UI.hint:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+
+  -- 4.22.2 (NF 2.1.5): Previous/Next navigate the <= 10 KB parts of a long export; hidden unless the export splits
+  UI.partNext = T.Button(pane, L["Next"], 70, function() if exportPart < #exportParts then exportPart = exportPart + 1; showExportPart() end end)
+  UI.partNext:SetPoint("TOPRIGHT", pane, "TOPRIGHT", -6, -18)
+  UI.partNext.tip = L["Show the next part of the export string"]
+  UI.partPrev = T.Button(pane, L["Previous"], 70, function() if exportPart > 1 then exportPart = exportPart - 1; showExportPart() end end)
+  UI.partPrev:SetPoint("RIGHT", UI.partNext, "LEFT", -6, 0)
+  UI.partPrev.tip = L["Show the previous part of the export string"]
+  local function hintFull()
+    UI.hint:ClearAllPoints()
+    UI.hint:SetPoint("LEFT", mi, "RIGHT", 10, 0); UI.hint:SetPoint("RIGHT", pane, "RIGHT", 0, 0)
+  end
+  local function hintNav()
+    UI.hint:ClearAllPoints()
+    UI.hint:SetPoint("LEFT", mi, "RIGHT", 10, 0); UI.hint:SetPoint("RIGHT", UI.partPrev, "LEFT", -8, 0)
+  end
+  UI.hintFull, UI.hintNav = hintFull, hintNav
+  UI.partPrev:Hide(); UI.partNext:Hide()
 
   local box = T.Panel(pane, T.C.bg, T.C.border)
   box:SetPoint("TOPLEFT", 0, -46); box:SetPoint("BOTTOMRIGHT", 0, OPT_H + 28)
@@ -865,7 +946,8 @@ function UI.Show(text, title)
   local f = window()
   f:Show(); select("io", true); setMode("export")
   if UI.title then UI.title:SetText(title or L["TorporSim"]) end
-  UI.edit:SetText(text); UI.edit:SetFocus(); UI.edit:HighlightText()
+  exportParts = UI.CopyParts(text); exportPart = 1 -- 4.22.2 (NF 2.1.5): long text (sim strings, bug reports) splits too
+  showExportPart()
 end
 
 -- F344: the sim text string (gear, talents, consumables + wowsim link) in the export box; -> true | false (stats hidden)
@@ -883,6 +965,8 @@ function UI.ShowImport(kind)
   local f = window()
   f:Show(); select("io", true); setMode(kind == "order" and "order" or "import"); setStatus("", 1, 1, 1)
   UI.edit:SetText(""); UI.edit:SetFocus()
+  exportParts, exportPart = { "" }, 1 -- 4.22.2 (NF 2.1.5): the paste box never navigates parts
+  if UI.partPrev then UI.partPrev:Hide(); UI.partNext:Hide(); if UI.hintFull then UI.hintFull() end end
 end
 
 -- 4.21 P5: "Copy TS1: to Addon" zero-reload paste. Ctrl+K (Bindings.xml TORPORSIM_PASTE) opens this

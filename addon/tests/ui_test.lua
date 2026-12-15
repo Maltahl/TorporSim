@@ -190,4 +190,80 @@ function T.test_paste_key_default_is_set_once_and_survives()
     assert(keys.TORPORSIM_PASTE == "ALT-K")
 end
 
+-- 4.22.2 (NaowhForever 2.1.5): an edit box draws nothing once its text is long enough (44 KB came up empty,
+-- 11 KB shows). Long exports are split into <= 10 KB parts with Previous/Next navigation; each part is
+-- copied with Ctrl+A + Ctrl+C and pasted after the previous one. Parts always concatenate back to the
+-- original text (review r3 nit: blank lines survived at the start and at flush boundaries).
+function T.test_copy_parts_rules()
+    local ns = setup()
+    local C = ns.UI.CopyParts
+    local p = C("short")
+    assert(#p == 1 and p[1] == "short")
+    p = C("")
+    assert(#p == 1 and p[1] == "", "empty text still yields one part")
+    local one = string.rep("a", 25000)
+    p = C(one)
+    assert(#p == 3 and #p[1] == 10000 and #p[2] == 10000 and #p[3] == 5000, "a single long line hard-splits at 10000")
+    assert(table.concat(p, "") == one, "single-line parts reassemble with no separator")
+    local lines = {}
+    for i = 1, 10 do lines[i] = string.rep(string.char(97 + i % 26), 3000) end
+    local multi = table.concat(lines, "\n")
+    p = C(multi)
+    assert(#p >= 3, "multi-line text splits into several parts")
+    for _, part in ipairs(p) do assert(#part <= 10000, "part over the cap: " .. #part) end
+    assert(table.concat(p, "") == multi, "multi-line parts reassemble by plain concatenation")
+    -- review r3 nit 1: a leading blank line must survive the split
+    local lead = "\n" .. string.rep("b", 10000)
+    p = C(lead)
+    assert(table.concat(p, "") == lead, "a leading blank line reassembles")
+    -- review r3 nit 1: a blank line at a flush boundary must survive too
+    local boundary = string.rep("a", 10000) .. "\n\nb"
+    p = C(boundary)
+    assert(#p >= 2, "the boundary text still splits")
+    assert(table.concat(p, "") == boundary, "a blank line at a flush boundary reassembles")
+    -- and the general case: any text concatenates back exactly
+    local mixed = table.concat({ "", "x", "", string.rep("y", 9999), "", "z" }, "\n")
+    p = C(mixed)
+    assert(table.concat(p, "") == mixed, "blank lines anywhere reassemble by concatenation")
+    -- review r3 nit 2: a multi-byte char straddling the cap is never cut in half
+    local mb = string.rep("a", 9999) .. "\xc3\xa9" .. string.rep("b", 500)
+    p = C(mb)
+    assert(#p >= 2, "the multi-byte text splits")
+    assert(table.concat(p, "") == mb, "the multi-byte text reassembles")
+    for _, part in ipairs(p) do
+      local b = part:byte(1)
+      assert(not (b and b >= 0x80 and b < 0xC0), "a part starts mid-character")
+    end
+end
+
+function T.test_long_export_gets_copy_part_navigation()
+    local ns = setup()
+    local long = string.rep("Qx7$", 7000) -- 28000 chars: the packed TSIM-CHAR1 is > 10 KB
+    ns.BuildExport = function() return long end
+    ns.UI.Slash("export")
+    local packed = ns.PackString("TSIM-CHAR1", long)
+    local parts = ns.UI.CopyParts(packed)
+    assert(#parts > 1, "a > 10 KB export splits")
+    assert(ns.UI.edit.text == parts[1], "the box shows part 1")
+    assert(ns.UI.partPrev.shown == false and ns.UI.partNext.shown == true, "Previous hidden on part 1, Next shown")
+    assert(ns.UI.hint.text:find("Part 1 of " .. #parts, 1, true), tostring(ns.UI.hint.text))
+    ns.UI.partNext.scripts.OnClick()
+    assert(ns.UI.edit.text == parts[2], "Next shows part 2")
+    assert(ns.UI.partPrev.shown == true and ns.UI.partNext.shown == true, "both shown in the middle")
+    ns.UI.partPrev.scripts.OnClick()
+    assert(ns.UI.edit.text == parts[1], "Previous goes back")
+    -- a short export keeps the plain single-box UX: no navigation
+    ns.BuildExport = function() return "small" end
+    ns.UI.Slash("export")
+    assert(ns.UI.partPrev.shown == false and ns.UI.partNext.shown == false, "short export hides the navigation")
+    assert(ns.UI.edit.text:sub(1, 11) == "TSIM-CHAR1:", tostring(ns.UI.edit.text))
+    -- switching to the paste box hides the navigation again
+    ns.UI.ShowImport()
+    assert(ns.UI.partPrev.shown == false and ns.UI.partNext.shown == false)
+    -- UI.Show (sim text, bug reports, ...) chunks long text the same way
+    ns.UI.Show(string.rep("z", 25000), "Long")
+    assert(ns.UI.edit.text == string.rep("z", 10000), "UI.Show chunks long text too")
+    assert(ns.UI.partNext.shown == true, "UI.Show long text offers the navigation")
+end
+
 return T

@@ -1,5 +1,13 @@
 # TorporSim changelog
 
+## 4.22.2 (2026-12-15)
+No TorporSync update needed (still 0.5.0). Do download the addon again: 353 buffed items and a chunked copy box.
+
+- 353 items buffed per the Forever patch-notes article are updated in the sim database; 346 of them reach the addon data and the guild pack (6 relic/resistance-only items plus Quel'Serrar's zoneless raid source are site-only by the generator's pre-existing filters). The article is authoritative; every old value was verified before the change. The Onyxia, Barrow Deeps and Hyjal Summit raid sweeps account for roughly 180 of them; the rest are the article's other buffed-item lists. The addon data also gains 438 rows the previous Data.lua was missing entirely — a partial re-sync from the same item list, not new content.
+- Long exports no longer blank the copy box: strings over 10 KB are split into parts of at most 10 KB with Previous/Next navigation (adopted from NaowhForever 2.1.5). The parts concatenate back to the original text byte for byte, so pasting them in order rebuilds the export exactly, blank lines included. Copy each part with Ctrl+A + Ctrl+C.
+- Items scanned from the server now keep their tooltip armor — the scanner used to drop it for 824 scanned items. The fix lands with the next re-scan.
+- The suite is green on both LuaJIT and Lua 5.1 (5171 tests).
+
 ## 4.22.1 (2026-12-14)
 No TorporSync update needed (still 0.5.0). Do download the addon again: a fix release, and the guild pack now carries the dungeon-floor file the 4.22 download was missing.
 
